@@ -14,9 +14,7 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    KeyboardButton,
     Message,
-    ReplyKeyboardMarkup,
     WebAppInfo,
 )
 from sqlalchemy import and_, func, select
@@ -60,7 +58,7 @@ CHARGE_CYCLE_DAYS = {
 }
 
 BOT_COMMANDS = [
-    BotCommand(command="start", description="о боте и кнопка панели"),
+    BotCommand(command="start", description="главное меню"),
     BotCommand(command="help", description="список команд"),
     BotCommand(command="balance", description="балансы и прогнозы"),
     BotCommand(command="status", description="сводка за месяц"),
@@ -83,8 +81,9 @@ BOT_COMMANDS = [
 ]
 
 HELP_TEXT = (
+    "Главное меню — /start. В нём есть все разделы и действия.\n\n"
     "Команды BillingPanel:\n"
-    "/start — о боте и кнопка панели\n"
+    "/start — главное меню\n"
     "/help — этот список\n"
     "/balance — балансы и прогнозы\n"
     "/status — сводка за месяц\n"
@@ -100,10 +99,8 @@ HELP_TEXT = (
     "/ping — проверка связи"
 )
 
-START_TEXT = "Это BillingPanel. Команды — меню или /help."
+MENU_TEXT = "📋 BillingPanel — меню\nВыберите раздел:"
 CANCEL_TEXT = "Отменено."
-ASK_AMOUNT_TEXT = "Введите сумму (₽/валюта аккаунта):"
-ASK_DATE_TEXT = "Введите дату (ДД.ММ.ГГГГ):"
 INVALID_INPUT_TEXT = "Не понял, введите ещё раз или /cancel"
 
 
@@ -298,29 +295,443 @@ async def _active_account_ids(session) -> list[int]:
     )
 
 
+def _menu_row() -> list[InlineKeyboardButton]:
+    return [InlineKeyboardButton(text="⬅️ Меню", callback_data="menu:main")]
+
+
+def _with_menu_row(
+    keyboard: InlineKeyboardMarkup | None = None,
+) -> InlineKeyboardMarkup:
+    rows = list(keyboard.inline_keyboard) if keyboard is not None else []
+    rows.append(_menu_row())
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _main_menu_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📊 Открыть панель",
+                    web_app=WebAppInfo(url=settings.PANEL_URL),
+                )
+            ],
+            [
+                InlineKeyboardButton(text="💼 Аккаунты", callback_data="menu:accounts"),
+                InlineKeyboardButton(text="🖥 Серверы", callback_data="menu:servers"),
+            ],
+            [
+                InlineKeyboardButton(text="📅 Списания", callback_data="menu:upcoming"),
+                InlineKeyboardButton(text="⚠️ Балансы", callback_data="menu:balance"),
+            ],
+            [
+                InlineKeyboardButton(text="➕ Пополнение", callback_data="menu:topup"),
+                InlineKeyboardButton(text="➖ Списание", callback_data="menu:charge"),
+            ],
+            [
+                InlineKeyboardButton(text="💰 Снимок", callback_data="menu:snapshot"),
+                InlineKeyboardButton(
+                    text="🗓 Дата списания", callback_data="menu:setnext"
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🔄 Синхронизировать", callback_data="menu:sync"
+                ),
+                InlineKeyboardButton(text="📈 Сводка", callback_data="menu:status"),
+            ],
+            [InlineKeyboardButton(text="❓ Помощь", callback_data="menu:help")],
+        ]
+    )
+
+
+async def _edit_callback_message(
+    query: CallbackQuery,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> None:
+    message = query.message
+    if message is None:
+        return
+    edit_text = getattr(message, "edit_text", None)
+    if edit_text is not None:
+        try:
+            await edit_text(text, reply_markup=reply_markup)
+            return
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            logger.warning("Failed to edit callback message: %s", type(exc).__name__)
+    answer = getattr(message, "answer", None)
+    if answer is not None:
+        await answer(text, reply_markup=reply_markup)
+    else:
+        await query.bot.send_message(message.chat.id, text, reply_markup=reply_markup)
+
+
+async def _send_callback_message(
+    query: CallbackQuery,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> None:
+    message = query.message
+    if message is None:
+        return
+    answer = getattr(message, "answer", None)
+    if answer is not None:
+        await answer(text, reply_markup=reply_markup)
+    else:
+        await query.bot.send_message(message.chat.id, text, reply_markup=reply_markup)
+
+
+async def _build_accounts_view(session) -> tuple[str, InlineKeyboardMarkup]:
+    rows = (
+        await session.execute(
+            select(Account, Provider.name)
+            .join(Provider, Account.provider_id == Provider.id)
+            .where(Account.archived.is_(False))
+            .order_by(Account.id)
+        )
+    ).all()
+    if not rows:
+        return "Аккаунты не добавлены.", _with_menu_row()
+
+    lines: list[str] = []
+    buttons: list[list[InlineKeyboardButton]] = []
+    for index, (account, provider_name) in enumerate(rows, start=1):
+        forecast = await compute_forecast(session, account.id)
+        if forecast.balance is not None:
+            balance_text = _format_money(forecast.balance, forecast.currency)
+        else:
+            balance_text = "нет данных"
+        if forecast.days_left is not None:
+            days_text = f", хватит на ~{_format_days(forecast.days_left)} дн."
+        else:
+            days_text = ""
+        lines.append(
+            f"{index}. id {account.id} · {provider_name} · "
+            f"{account.name} ({account.currency}) — "
+            f"баланс {balance_text}{days_text}"
+        )
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text="🔄 Синк",
+                    callback_data=f"acc:sync:{account.id}",
+                ),
+                InlineKeyboardButton(
+                    text="💰 Снимок",
+                    callback_data=f"acc:snap:{account.id}",
+                ),
+                InlineKeyboardButton(
+                    text="➕ Топ-ап",
+                    callback_data=f"acc:topup:{account.id}",
+                ),
+                InlineKeyboardButton(
+                    text="➖ Списание",
+                    callback_data=f"acc:charge:{account.id}",
+                ),
+            ]
+        )
+    return (
+        "\n".join(lines),
+        _with_menu_row(InlineKeyboardMarkup(inline_keyboard=buttons)),
+    )
+
+
+async def _build_servers_view(session) -> tuple[str, InlineKeyboardMarkup]:
+    rows = (
+        await session.execute(
+            select(Server, Account.name, Provider.name)
+            .join(Account, Server.account_id == Account.id)
+            .join(Provider, Account.provider_id == Provider.id)
+            .where(Server.archived.is_(False), Account.archived.is_(False))
+            .order_by(Server.id)
+        )
+    ).all()
+    if not rows:
+        return "Серверы не добавлены.", _with_menu_row()
+
+    now = utcnow()
+    lines: list[str] = []
+    buttons: list[list[InlineKeyboardButton]] = []
+    for index, (server, _account_name, provider_name) in enumerate(rows, start=1):
+        details: list[str] = []
+        if server.ip:
+            details.append(f"IP {server.ip}")
+        details.append(f"тариф {server.plan}")
+        if server.next_charge_at is not None:
+            charge_at = _ensure_utc(server.next_charge_at)
+            days = _days_until(charge_at, now)
+            details.append(
+                f"списание {charge_at.strftime('%d.%m.%Y')} ({_timing_text(days)})"
+            )
+        else:
+            details.append("списание не задано")
+        lines.append(
+            f"{index}. id {server.id} · [{provider_name}] {server.name} — "
+            + ", ".join(details)
+        )
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text="📅 Дата",
+                    callback_data=f"srv:date:{server.id}",
+                ),
+                InlineKeyboardButton(
+                    text="➖ Списание",
+                    callback_data=f"srv:charge:{server.id}",
+                ),
+            ]
+        )
+    return (
+        "\n".join(lines),
+        _with_menu_row(InlineKeyboardMarkup(inline_keyboard=buttons)),
+    )
+
+
+async def _build_balance_text(session) -> str:
+    rows = (
+        await session.execute(
+            select(Account, Provider.name)
+            .join(Provider, Account.provider_id == Provider.id)
+            .where(Account.archived.is_(False))
+            .order_by(Account.id)
+        )
+    ).all()
+    if not rows:
+        return "Аккаунты не добавлены."
+
+    lines: list[str] = []
+    for account, provider_name in rows[:MAX_BALANCE_ACCOUNTS]:
+        forecast = await compute_forecast(session, account.id)
+        if forecast.balance is not None:
+            balance_text = f"{forecast.balance:.2f} {forecast.currency}"
+        else:
+            balance_text = "нет данных"
+        lines.append(f"{provider_name} · {account.name}: {balance_text}")
+
+        avg_text = (
+            f"{forecast.avg_daily_charge:.2f} ₽/день"
+            if forecast.avg_daily_charge is not None
+            else "нет данных"
+        )
+        days_text = (
+            f"{forecast.days_left:.1f} дн."
+            if forecast.days_left is not None
+            else "нет данных"
+        )
+        topup_text = (
+            f"{forecast.recommended_topup_30d:.2f} ₽ (30 дн.)"
+            if forecast.recommended_topup_30d is not None
+            else "нет данных"
+        )
+        lines.append(
+            f"  расход ≈ {avg_text}, хватит на {days_text}, пополнить ≈ {topup_text}"
+        )
+    remaining = len(rows) - MAX_BALANCE_ACCOUNTS
+    if remaining > 0:
+        lines.append(f"… ещё {remaining} аккаунтов")
+    return "\n".join(lines)
+
+
+async def _build_status_text(session) -> str:
+    now = datetime.now(timezone.utc)
+    month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    if now.month == 12:
+        next_month = datetime(now.year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        next_month = datetime(now.year, now.month + 1, 1, tzinfo=timezone.utc)
+    in_month = and_(
+        Transaction.happened_at >= month_start,
+        Transaction.happened_at < next_month,
+    )
+    accounts_count = await session.scalar(select(func.count()).select_from(Account))
+    servers_count = await session.scalar(select(func.count()).select_from(Server))
+    month_rows = (
+        await session.execute(
+            select(
+                Transaction.kind,
+                Transaction.currency,
+                func.sum(Transaction.amount),
+            )
+            .where(in_month)
+            .group_by(Transaction.kind, Transaction.currency)
+        )
+    ).all()
+    topups_value = Decimal("0")
+    charges_value = Decimal("0")
+    for kind, currency, total in month_rows:
+        converted = await convert_to_rub(session, Decimal(total), currency)
+        if kind == TransactionKind.topup:
+            topups_value += converted
+        elif kind == TransactionKind.charge:
+            charges_value += converted
+    return (
+        f"Аккаунтов: {accounts_count or 0}, серверов: {servers_count or 0}\n"
+        f"За текущий месяц списано {float(charges_value):.2f} ₽ / "
+        f"пополнено {float(topups_value):.2f} ₽"
+    )
+
+
+async def _build_upcoming_text(session) -> str:
+    now = utcnow()
+    lines: list[str] = []
+    server_rows = (
+        await session.execute(
+            select(Server, Account.name, Provider.name)
+            .join(Account, Server.account_id == Account.id)
+            .join(Provider, Account.provider_id == Provider.id)
+            .where(
+                Server.archived.is_(False),
+                Account.archived.is_(False),
+                Server.next_charge_at.is_not(None),
+            )
+            .order_by(Server.next_charge_at.asc(), Server.id)
+            .limit(UPCOMING_SERVER_LIMIT)
+        )
+    ).all()
+    for server, _account_name, _provider_name in server_rows:
+        charge_at = _ensure_utc(server.next_charge_at)
+        days = _days_until(charge_at, now)
+        lines.append(
+            f"📅 {server.name} — {charge_at.strftime('%d.%m.%Y')} "
+            f"({_timing_text(days)})"
+        )
+
+    account_rows = (
+        await session.execute(
+            select(Account, Provider.name)
+            .join(Provider, Account.provider_id == Provider.id)
+            .where(Account.archived.is_(False))
+            .order_by(Account.id)
+        )
+    ).all()
+    for account, provider_name in account_rows:
+        forecast = await compute_forecast(session, account.id)
+        if forecast.days_left is None or forecast.days_left > 7:
+            continue
+        if forecast.balance is not None:
+            balance_text = _format_money(forecast.balance, forecast.currency)
+        else:
+            balance_text = "нет данных"
+        lines.append(
+            f"⚠️ {provider_name} · {account.name}: баланс {balance_text}, "
+            f"хватит на {_format_days(forecast.days_left)} дн."
+        )
+    if not lines:
+        return "Нет ближайших списаний."
+    return "\n".join(lines)
+
+
+async def _run_sync_text(session) -> str:
+    results = await sync_all_service(session)
+    if not results:
+        return "Аккаунты не добавлены."
+    account_ids = [result.account_id for result in results]
+    meta_rows = (
+        await session.execute(
+            select(Account.id, Account.name, Provider.name)
+            .join(Provider, Account.provider_id == Provider.id)
+            .where(Account.id.in_(account_ids))
+        )
+    ).all()
+    meta = {
+        account_id: (provider_name, account_name)
+        for account_id, account_name, provider_name in meta_rows
+    }
+    lines: list[str] = []
+    for result in results:
+        provider_name, account_name = meta.get(
+            result.account_id, ("", f"#{result.account_id}")
+        )
+        lines.append(_format_sync_result(result, provider_name, account_name))
+    return "\n".join(lines)
+
+
+async def _build_account_choice_view(
+    session, callback_prefix: str
+) -> tuple[str, InlineKeyboardMarkup]:
+    rows = (
+        await session.execute(
+            select(Account, Provider.name)
+            .join(Provider, Account.provider_id == Provider.id)
+            .where(Account.archived.is_(False))
+            .order_by(Account.id)
+        )
+    ).all()
+    if not rows:
+        return "Аккаунты не добавлены.", _with_menu_row()
+    buttons: list[list[InlineKeyboardButton]] = []
+    for account, provider_name in rows:
+        forecast = await compute_forecast(session, account.id)
+        if forecast.balance is not None:
+            balance_text = _format_money(forecast.balance, forecast.currency)
+        else:
+            balance_text = "нет данных"
+        label = f"{provider_name} · {account.name} — баланс {balance_text}"
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text=label,
+                    callback_data=f"{callback_prefix}:{account.id}",
+                )
+            ]
+        )
+    return (
+        "Выберите аккаунт:",
+        _with_menu_row(InlineKeyboardMarkup(inline_keyboard=buttons)),
+    )
+
+
+async def _build_setnext_server_view(
+    session,
+) -> tuple[str, InlineKeyboardMarkup]:
+    rows = (
+        await session.execute(
+            select(Server, Provider.name)
+            .join(Account, Server.account_id == Account.id)
+            .join(Provider, Account.provider_id == Provider.id)
+            .where(Server.archived.is_(False), Account.archived.is_(False))
+            .order_by(Server.id)
+        )
+    ).all()
+    if not rows:
+        return "Серверы не добавлены.", _with_menu_row()
+    buttons: list[list[InlineKeyboardButton]] = []
+    for server, provider_name in rows:
+        if server.next_charge_at is not None:
+            date_text = _ensure_utc(server.next_charge_at).strftime("%d.%m.%Y")
+        else:
+            date_text = "не задана"
+        ip_text = server.ip or "—"
+        label = f"[{provider_name}] {server.name} — {ip_text} (дата: {date_text})"
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text=label,
+                    callback_data=f"setnext:{server.id}",
+                )
+            ]
+        )
+    return (
+        "Выберите сервер:",
+        _with_menu_row(InlineKeyboardMarkup(inline_keyboard=buttons)),
+    )
+
+
 @dp.message(Command("start"))
 async def cmd_start(message: Message) -> None:
     if not await _guard_message(message):
         return
-    keyboard = ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                KeyboardButton(
-                    text="Открыть панель",
-                    web_app=WebAppInfo(url=settings.PANEL_URL),
-                )
-            ]
-        ],
-        resize_keyboard=True,
-    )
-    await message.answer(START_TEXT, reply_markup=keyboard)
+    await message.answer(MENU_TEXT, reply_markup=_main_menu_keyboard())
 
 
 @dp.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     if not await _guard_message(message):
         return
-    await message.answer(HELP_TEXT)
+    await message.answer(HELP_TEXT, reply_markup=_with_menu_row())
 
 
 @dp.message(Command("ping"))
@@ -346,53 +757,13 @@ async def cmd_balance(message: Message) -> None:
 
     try:
         async with async_session_maker() as session:
-            rows = (
-                await session.execute(
-                    select(Account, Provider.name)
-                    .join(Provider, Account.provider_id == Provider.id)
-                    .where(Account.archived.is_(False))
-                    .order_by(Account.id)
-                )
-            ).all()
-            if not rows:
-                await message.answer("Аккаунты не добавлены.")
-                return
-
-            lines: list[str] = []
-            for account, provider_name in rows[:MAX_BALANCE_ACCOUNTS]:
-                forecast = await compute_forecast(session, account.id)
-                if forecast.balance is not None:
-                    balance_text = f"{forecast.balance:.2f} {forecast.currency}"
-                else:
-                    balance_text = "нет данных"
-                lines.append(f"{provider_name} · {account.name}: {balance_text}")
-
-                avg_text = (
-                    f"{forecast.avg_daily_charge:.2f} ₽/день"
-                    if forecast.avg_daily_charge is not None
-                    else "нет данных"
-                )
-                days_text = (
-                    f"{forecast.days_left:.1f} дн."
-                    if forecast.days_left is not None
-                    else "нет данных"
-                )
-                topup_text = (
-                    f"{forecast.recommended_topup_30d:.2f} ₽ (30 дн.)"
-                    if forecast.recommended_topup_30d is not None
-                    else "нет данных"
-                )
-                lines.append(
-                    f"  расход ≈ {avg_text}, хватит на {days_text}, "
-                    f"пополнить ≈ {topup_text}"
-                )
-            remaining = len(rows) - MAX_BALANCE_ACCOUNTS
-            if remaining > 0:
-                lines.append(f"… ещё {remaining} аккаунтов")
-        await message.answer("\n".join(lines))
+            text = await _build_balance_text(session)
+        await message.answer(text, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Command balance failed: %s", type(exc).__name__)
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(Command("status"))
@@ -402,51 +773,14 @@ async def cmd_status(message: Message) -> None:
     from app.db import async_session_maker
 
     try:
-        now = datetime.now(timezone.utc)
-        month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
-        if now.month == 12:
-            next_month = datetime(now.year + 1, 1, 1, tzinfo=timezone.utc)
-        else:
-            next_month = datetime(now.year, now.month + 1, 1, tzinfo=timezone.utc)
-        in_month = and_(
-            Transaction.happened_at >= month_start,
-            Transaction.happened_at < next_month,
-        )
-
         async with async_session_maker() as session:
-            accounts_count = await session.scalar(
-                select(func.count()).select_from(Account)
-            )
-            servers_count = await session.scalar(
-                select(func.count()).select_from(Server)
-            )
-            month_rows = (
-                await session.execute(
-                    select(
-                        Transaction.kind,
-                        Transaction.currency,
-                        func.sum(Transaction.amount),
-                    )
-                    .where(in_month)
-                    .group_by(Transaction.kind, Transaction.currency)
-                )
-            ).all()
-            topups_value = Decimal("0")
-            charges_value = Decimal("0")
-            for kind, currency, total in month_rows:
-                converted = await convert_to_rub(session, Decimal(total), currency)
-                if kind == TransactionKind.topup:
-                    topups_value += converted
-                elif kind == TransactionKind.charge:
-                    charges_value += converted
-        await message.answer(
-            f"Аккаунтов: {accounts_count or 0}, серверов: {servers_count or 0}\n"
-            f"За текущий месяц списано {float(charges_value):.2f} ₽ / "
-            f"пополнено {float(topups_value):.2f} ₽"
-        )
+            text = await _build_status_text(session)
+        await message.answer(text, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Command status failed: %s", type(exc).__name__)
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(Command("accounts"))
@@ -457,62 +791,13 @@ async def cmd_accounts(message: Message) -> None:
 
     try:
         async with async_session_maker() as session:
-            rows = (
-                await session.execute(
-                    select(Account, Provider.name)
-                    .join(Provider, Account.provider_id == Provider.id)
-                    .where(Account.archived.is_(False))
-                    .order_by(Account.id)
-                )
-            ).all()
-            if not rows:
-                await message.answer("Аккаунты не добавлены.")
-                return
-
-            lines: list[str] = []
-            buttons: list[list[InlineKeyboardButton]] = []
-            for index, (account, provider_name) in enumerate(rows, start=1):
-                forecast = await compute_forecast(session, account.id)
-                if forecast.balance is not None:
-                    balance_text = _format_money(forecast.balance, forecast.currency)
-                else:
-                    balance_text = "нет данных"
-                if forecast.days_left is not None:
-                    days_text = f", хватит на ~{_format_days(forecast.days_left)} дн."
-                else:
-                    days_text = ""
-                lines.append(
-                    f"{index}. id {account.id} · {provider_name} · "
-                    f"{account.name} ({account.currency}) — "
-                    f"баланс {balance_text}{days_text}"
-                )
-                buttons.append(
-                    [
-                        InlineKeyboardButton(
-                            text="🔄 Синк",
-                            callback_data=f"acc:sync:{account.id}",
-                        ),
-                        InlineKeyboardButton(
-                            text="💰 Снимок",
-                            callback_data=f"acc:snap:{account.id}",
-                        ),
-                        InlineKeyboardButton(
-                            text="➕ Топ-ап",
-                            callback_data=f"acc:topup:{account.id}",
-                        ),
-                        InlineKeyboardButton(
-                            text="➖ Списание",
-                            callback_data=f"acc:charge:{account.id}",
-                        ),
-                    ]
-                )
-        await message.answer(
-            "\n".join(lines),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-        )
+            text, keyboard = await _build_accounts_view(session)
+        await message.answer(text, reply_markup=keyboard)
     except Exception as exc:
         logger.warning("Command accounts failed: %s", type(exc).__name__)
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(Command("servers"))
@@ -523,61 +808,13 @@ async def cmd_servers(message: Message) -> None:
 
     try:
         async with async_session_maker() as session:
-            rows = (
-                await session.execute(
-                    select(Server, Account.name, Provider.name)
-                    .join(Account, Server.account_id == Account.id)
-                    .join(Provider, Account.provider_id == Provider.id)
-                    .where(Server.archived.is_(False), Account.archived.is_(False))
-                    .order_by(Server.id)
-                )
-            ).all()
-            if not rows:
-                await message.answer("Серверы не добавлены.")
-                return
-
-            now = utcnow()
-            lines: list[str] = []
-            buttons: list[list[InlineKeyboardButton]] = []
-            for index, (server, _account_name, provider_name) in enumerate(
-                rows, start=1
-            ):
-                details: list[str] = []
-                if server.ip:
-                    details.append(f"IP {server.ip}")
-                details.append(f"тариф {server.plan}")
-                if server.next_charge_at is not None:
-                    charge_at = _ensure_utc(server.next_charge_at)
-                    days = _days_until(charge_at, now)
-                    details.append(
-                        f"списание {charge_at.strftime('%d.%m.%Y')} "
-                        f"({_timing_text(days)})"
-                    )
-                else:
-                    details.append("списание не задано")
-                lines.append(
-                    f"{index}. id {server.id} · [{provider_name}] {server.name} — "
-                    + ", ".join(details)
-                )
-                buttons.append(
-                    [
-                        InlineKeyboardButton(
-                            text="📅 Дата",
-                            callback_data=f"srv:date:{server.id}",
-                        ),
-                        InlineKeyboardButton(
-                            text="➖ Списание",
-                            callback_data=f"srv:charge:{server.id}",
-                        ),
-                    ]
-                )
-        await message.answer(
-            "\n".join(lines),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-        )
+            text, keyboard = await _build_servers_view(session)
+        await message.answer(text, reply_markup=keyboard)
     except Exception as exc:
         logger.warning("Command servers failed: %s", type(exc).__name__)
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(Command("upcoming"))
@@ -587,59 +824,14 @@ async def cmd_upcoming(message: Message) -> None:
     from app.db import async_session_maker
 
     try:
-        now = utcnow()
-        lines: list[str] = []
         async with async_session_maker() as session:
-            server_rows = (
-                await session.execute(
-                    select(Server, Account.name, Provider.name)
-                    .join(Account, Server.account_id == Account.id)
-                    .join(Provider, Account.provider_id == Provider.id)
-                    .where(
-                        Server.archived.is_(False),
-                        Account.archived.is_(False),
-                        Server.next_charge_at.is_not(None),
-                    )
-                    .order_by(Server.next_charge_at.asc(), Server.id)
-                    .limit(UPCOMING_SERVER_LIMIT)
-                )
-            ).all()
-            for server, _account_name, _provider_name in server_rows:
-                charge_at = _ensure_utc(server.next_charge_at)
-                days = _days_until(charge_at, now)
-                lines.append(
-                    f"📅 {server.name} — {charge_at.strftime('%d.%m.%Y')} "
-                    f"({_timing_text(days)})"
-                )
-
-            account_rows = (
-                await session.execute(
-                    select(Account, Provider.name)
-                    .join(Provider, Account.provider_id == Provider.id)
-                    .where(Account.archived.is_(False))
-                    .order_by(Account.id)
-                )
-            ).all()
-            for account, provider_name in account_rows:
-                forecast = await compute_forecast(session, account.id)
-                if forecast.days_left is None or forecast.days_left > 7:
-                    continue
-                if forecast.balance is not None:
-                    balance_text = _format_money(forecast.balance, forecast.currency)
-                else:
-                    balance_text = "нет данных"
-                lines.append(
-                    f"⚠️ {provider_name} · {account.name}: баланс {balance_text}, "
-                    f"хватит на {_format_days(forecast.days_left)} дн."
-                )
-
-        if not lines:
-            await message.answer("Нет ближайших списаний.")
-            return
-        await message.answer("\n".join(lines))
+            text = await _build_upcoming_text(session)
+        await message.answer(text, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Command upcoming failed: %s", type(exc).__name__)
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(Command("sync"))
@@ -650,32 +842,13 @@ async def cmd_sync(message: Message) -> None:
 
     try:
         async with async_session_maker() as session:
-            results = await sync_all_service(session)
-            if not results:
-                await message.answer("Аккаунты не добавлены.")
-                return
-            account_ids = [result.account_id for result in results]
-            meta_rows = (
-                await session.execute(
-                    select(Account.id, Account.name, Provider.name)
-                    .join(Provider, Account.provider_id == Provider.id)
-                    .where(Account.id.in_(account_ids))
-                )
-            ).all()
-            meta = {
-                account_id: (provider_name, account_name)
-                for account_id, account_name, provider_name in meta_rows
-            }
-        lines: list[str] = []
-        for result in results:
-            provider_name, account_name = meta.get(
-                result.account_id, ("", f"#{result.account_id}")
-            )
-            lines.append(_format_sync_result(result, provider_name, account_name))
-        await message.answer("\n".join(lines))
+            text = await _run_sync_text(session)
+        await message.answer(text, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Command sync failed: %s", type(exc).__name__)
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 async def _perform_topup(session, account: Account, amount: Decimal) -> str:
@@ -781,10 +954,12 @@ async def cmd_topup(message: Message, state: FSMContext) -> None:
                 return
             reply = await _perform_topup(session, account, amount)
         await state.clear()
-        await message.answer(reply)
+        await message.answer(reply, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Command topup failed: %s", type(exc).__name__)
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(Command("snapshot"))
@@ -814,10 +989,12 @@ async def cmd_snapshot(message: Message, state: FSMContext) -> None:
                 return
             reply = await _perform_snapshot(session, account, amount)
         await state.clear()
-        await message.answer(reply)
+        await message.answer(reply, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Command snapshot failed: %s", type(exc).__name__)
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(Command("charge"))
@@ -856,10 +1033,12 @@ async def cmd_charge(message: Message, state: FSMContext) -> None:
                     return
             reply = await _perform_charge(session, account, amount, server)
         await state.clear()
-        await message.answer(reply)
+        await message.answer(reply, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Command charge failed: %s", type(exc).__name__)
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(Command("setnext"))
@@ -889,10 +1068,12 @@ async def cmd_setnext(message: Message, state: FSMContext) -> None:
                 return
             reply = await _perform_setnext(session, server, charge_at)
         await state.clear()
-        await message.answer(reply)
+        await message.answer(reply, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Command setnext failed: %s", type(exc).__name__)
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 async def _callback_sync(query: CallbackQuery, account_id: int) -> None:
@@ -904,7 +1085,11 @@ async def _callback_sync(query: CallbackQuery, account_id: int) -> None:
         async with async_session_maker() as session:
             account = await session.get(Account, account_id)
             if account is None:
-                await query.message.answer(f"Аккаунт {account_id} не найден")
+                await _send_callback_message(
+                    query,
+                    f"Аккаунт {account_id} не найден",
+                    reply_markup=_with_menu_row(),
+                )
                 return
             provider_name = (
                 await session.scalar(
@@ -914,61 +1099,182 @@ async def _callback_sync(query: CallbackQuery, account_id: int) -> None:
             )
             account_name = account.name
             result = await sync_account_service(session, account)
-        await query.message.answer(
-            _format_sync_result(result, provider_name, account_name)
+        await _send_callback_message(
+            query,
+            _format_sync_result(result, provider_name, account_name),
+            reply_markup=_with_menu_row(),
         )
     except Exception as exc:
         logger.warning("Callback sync failed: %s", type(exc).__name__)
-        await query.message.answer(f"Ошибка: {_safe_error(exc)}")
+        await _send_callback_message(
+            query,
+            f"Ошибка: {_safe_error(exc)}",
+            reply_markup=_with_menu_row(),
+        )
 
 
-async def _callback_account_flow(
-    query: CallbackQuery, state: FSMContext, action: str, account_id: int
+async def _start_amount_flow(
+    query: CallbackQuery,
+    state: FSMContext,
+    action: str,
+    account_id: int,
+    server_id: int | None = None,
 ) -> None:
     from app.db import async_session_maker
 
-    if query.message is None:
-        return
     try:
         async with async_session_maker() as session:
             account = await session.get(Account, account_id)
             if account is None:
-                await query.message.answer(f"Аккаунт {account_id} не найден")
+                await _edit_callback_message(
+                    query,
+                    f"Аккаунт {account_id} не найден",
+                    reply_markup=_with_menu_row(),
+                )
                 return
-        if action == "snap":
-            await state.set_state(SnapFlow.amount)
-        elif action == "topup":
+            server: Server | None = None
+            if server_id:
+                server = await session.get(Server, server_id)
+                if server is None:
+                    await _edit_callback_message(
+                        query,
+                        f"Сервер {server_id} не найден",
+                        reply_markup=_with_menu_row(),
+                    )
+                    return
+                if server.account_id != account_id:
+                    await _edit_callback_message(
+                        query,
+                        f"Сервер {server_id} не принадлежит аккаунту {account_id}",
+                        reply_markup=_with_menu_row(),
+                    )
+                    return
+            account_name = account.name
+            currency = account.currency
+            server_name = server.name if server is not None else ""
+        if action == "topup":
             await state.set_state(TopupFlow.amount)
+            await state.set_data({"account_id": account_id})
+            prompt = f"Введите сумму пополнения для «{account_name}» ({currency}):"
+        elif action == "snapshot":
+            await state.set_state(SnapFlow.amount)
+            await state.set_data({"account_id": account_id})
+            prompt = f"Введите сумму снимка для «{account_name}» ({currency}):"
         elif action == "charge":
             await state.set_state(ChargeFlow.amount)
+            await state.set_data(
+                {"account_id": account_id, "server_id": server_id or 0}
+            )
+            server_part = f" · {server_name}" if server_name else ""
+            prompt = (
+                f"Введите сумму списания для «{account_name}» "
+                f"({currency}){server_part}:"
+            )
         else:
             return
-        await state.set_data({"account_id": account_id})
-        await query.message.answer(ASK_AMOUNT_TEXT)
+        await _edit_callback_message(query, prompt, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Callback account flow failed: %s", type(exc).__name__)
-        await query.message.answer(f"Ошибка: {_safe_error(exc)}")
+        await _edit_callback_message(
+            query,
+            f"Ошибка: {_safe_error(exc)}",
+            reply_markup=_with_menu_row(),
+        )
 
 
-async def _callback_server_date(
+async def _start_date_flow(
     query: CallbackQuery, state: FSMContext, server_id: int
 ) -> None:
     from app.db import async_session_maker
 
-    if query.message is None:
-        return
     try:
         async with async_session_maker() as session:
             server = await session.get(Server, server_id)
             if server is None:
-                await query.message.answer(f"Сервер {server_id} не найден")
+                await _edit_callback_message(
+                    query,
+                    f"Сервер {server_id} не найден",
+                    reply_markup=_with_menu_row(),
+                )
                 return
         await state.set_state(DateFlow.date_text)
         await state.set_data({"server_id": server_id})
-        await query.message.answer(ASK_DATE_TEXT)
+        await _edit_callback_message(
+            query,
+            "Введите дату следующего списания (ДД.ММ.ГГГГ):",
+            reply_markup=_with_menu_row(),
+        )
     except Exception as exc:
         logger.warning("Callback server date failed: %s", type(exc).__name__)
-        await query.message.answer(f"Ошибка: {_safe_error(exc)}")
+        await _edit_callback_message(
+            query,
+            f"Ошибка: {_safe_error(exc)}",
+            reply_markup=_with_menu_row(),
+        )
+
+
+async def _show_charge_servers(
+    query: CallbackQuery, state: FSMContext, account_id: int
+) -> None:
+    from app.db import async_session_maker
+
+    try:
+        async with async_session_maker() as session:
+            account = await session.get(Account, account_id)
+            if account is None:
+                await _edit_callback_message(
+                    query,
+                    f"Аккаунт {account_id} не найден",
+                    reply_markup=_with_menu_row(),
+                )
+                return
+            servers = (
+                (
+                    await session.execute(
+                        select(Server)
+                        .where(
+                            Server.account_id == account_id,
+                            Server.archived.is_(False),
+                        )
+                        .order_by(Server.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            account_name = account.name
+        buttons: list[list[InlineKeyboardButton]] = [
+            [
+                InlineKeyboardButton(
+                    text="Без сервера",
+                    callback_data=f"charge_srv:{account_id}:0",
+                )
+            ]
+        ]
+        for server in servers:
+            label = server.name
+            if server.ip:
+                label = f"{server.name} — {server.ip}"
+            buttons.append(
+                [
+                    InlineKeyboardButton(
+                        text=label,
+                        callback_data=f"charge_srv:{account_id}:{server.id}",
+                    )
+                ]
+            )
+        await _edit_callback_message(
+            query,
+            f"Выберите сервер для списания «{account_name}»:",
+            reply_markup=_with_menu_row(InlineKeyboardMarkup(inline_keyboard=buttons)),
+        )
+    except Exception as exc:
+        logger.warning("Callback charge servers failed: %s", type(exc).__name__)
+        await _edit_callback_message(
+            query,
+            f"Ошибка: {_safe_error(exc)}",
+            reply_markup=_with_menu_row(),
+        )
 
 
 async def _callback_server_charge(
@@ -976,25 +1282,97 @@ async def _callback_server_charge(
 ) -> None:
     from app.db import async_session_maker
 
-    if query.message is None:
-        return
     try:
         async with async_session_maker() as session:
             server = await session.get(Server, server_id)
             if server is None:
-                await query.message.answer(f"Сервер {server_id} не найден")
+                await _edit_callback_message(
+                    query,
+                    f"Сервер {server_id} не найден",
+                    reply_markup=_with_menu_row(),
+                )
                 return
             account = await session.get(Account, server.account_id)
             if account is None:
-                await query.message.answer(f"Аккаунт {server.account_id} не найден")
+                await _edit_callback_message(
+                    query,
+                    f"Аккаунт {server.account_id} не найден",
+                    reply_markup=_with_menu_row(),
+                )
                 return
             account_id = account.id
-        await state.set_state(ChargeFlow.amount)
-        await state.set_data({"account_id": account_id, "server_id": server_id})
-        await query.message.answer(ASK_AMOUNT_TEXT)
+        await _start_amount_flow(query, state, "charge", account_id, server_id)
     except Exception as exc:
         logger.warning("Callback server charge failed: %s", type(exc).__name__)
-        await query.message.answer(f"Ошибка: {_safe_error(exc)}")
+        await _edit_callback_message(
+            query,
+            f"Ошибка: {_safe_error(exc)}",
+            reply_markup=_with_menu_row(),
+        )
+
+
+async def _handle_menu_callback(
+    query: CallbackQuery, state: FSMContext, action: str
+) -> None:
+    from app.db import async_session_maker
+
+    if action == "main":
+        await state.clear()
+        await _edit_callback_message(
+            query, MENU_TEXT, reply_markup=_main_menu_keyboard()
+        )
+        return
+    if action == "help":
+        await state.clear()
+        await _edit_callback_message(query, HELP_TEXT, reply_markup=_with_menu_row())
+        return
+
+    await state.clear()
+    try:
+        if action == "accounts":
+            async with async_session_maker() as session:
+                text, keyboard = await _build_accounts_view(session)
+        elif action == "servers":
+            async with async_session_maker() as session:
+                text, keyboard = await _build_servers_view(session)
+        elif action == "balance":
+            async with async_session_maker() as session:
+                text = await _build_balance_text(session)
+            keyboard = _with_menu_row()
+        elif action == "status":
+            async with async_session_maker() as session:
+                text = await _build_status_text(session)
+            keyboard = _with_menu_row()
+        elif action == "upcoming":
+            async with async_session_maker() as session:
+                text = await _build_upcoming_text(session)
+            keyboard = _with_menu_row()
+        elif action == "sync":
+            async with async_session_maker() as session:
+                text = await _run_sync_text(session)
+            keyboard = _with_menu_row()
+        elif action in ("topup", "snapshot"):
+            async with async_session_maker() as session:
+                text, keyboard = await _build_account_choice_view(session, action)
+        elif action == "charge":
+            async with async_session_maker() as session:
+                text, keyboard = await _build_account_choice_view(session, "charge")
+        elif action == "setnext":
+            async with async_session_maker() as session:
+                text, keyboard = await _build_setnext_server_view(session)
+        else:
+            await _edit_callback_message(
+                query, MENU_TEXT, reply_markup=_main_menu_keyboard()
+            )
+            return
+        await _edit_callback_message(query, text, reply_markup=keyboard)
+    except Exception as exc:
+        logger.warning("Menu callback %s failed: %s", action, type(exc).__name__)
+        await _edit_callback_message(
+            query,
+            f"Ошибка: {_safe_error(exc)}",
+            reply_markup=_with_menu_row(),
+        )
 
 
 @dp.callback_query()
@@ -1002,6 +1380,33 @@ async def handle_callback(query: CallbackQuery, state: FSMContext) -> None:
     if not await _guard_callback(query):
         return
     parts = (query.data or "").split(":")
+    if not parts or not parts[0]:
+        await query.answer()
+        return
+
+    if parts[0] == "menu":
+        await query.answer()
+        if len(parts) == 2:
+            await _handle_menu_callback(query, state, parts[1])
+        return
+
+    if len(parts) == 2:
+        scope, raw_id = parts
+        target_id = _parse_int(raw_id)
+        if target_id is None:
+            await query.answer()
+            return
+        await query.answer()
+        if scope == "topup":
+            await _start_amount_flow(query, state, "topup", target_id)
+        elif scope == "snapshot":
+            await _start_amount_flow(query, state, "snapshot", target_id)
+        elif scope == "charge":
+            await _show_charge_servers(query, state, target_id)
+        elif scope == "setnext":
+            await _start_date_flow(query, state, target_id)
+        return
+
     if len(parts) != 3:
         await query.answer()
         return
@@ -1015,13 +1420,26 @@ async def handle_callback(query: CallbackQuery, state: FSMContext) -> None:
     if scope == "acc":
         if action == "sync":
             await _callback_sync(query, target_id)
-        elif action in ("snap", "topup", "charge"):
-            await _callback_account_flow(query, state, action, target_id)
+        elif action == "snap":
+            await _start_amount_flow(query, state, "snapshot", target_id)
+        elif action in ("topup", "charge"):
+            await _start_amount_flow(query, state, action, target_id)
     elif scope == "srv":
         if action == "date":
-            await _callback_server_date(query, state, target_id)
+            await _start_date_flow(query, state, target_id)
         elif action == "charge":
             await _callback_server_charge(query, state, target_id)
+    elif scope == "charge_srv":
+        account_id = _parse_int(action)
+        if account_id is None:
+            return
+        await _start_amount_flow(
+            query,
+            state,
+            "charge",
+            account_id,
+            target_id if target_id > 0 else None,
+        )
 
 
 @dp.message(StateFilter(TopupFlow.amount))
@@ -1049,11 +1467,13 @@ async def flow_topup_amount(message: Message, state: FSMContext) -> None:
                 return
             reply = await _perform_topup(session, account, amount)
         await state.clear()
-        await message.answer(reply)
+        await message.answer(reply, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Topup flow failed: %s", type(exc).__name__)
         await state.clear()
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(StateFilter(ChargeFlow.amount))
@@ -1081,7 +1501,7 @@ async def flow_charge_amount(message: Message, state: FSMContext) -> None:
                 await state.clear()
                 return
             server: Server | None = None
-            if isinstance(server_id, int):
+            if isinstance(server_id, int) and server_id > 0:
                 server = await session.get(Server, server_id)
                 if server is None:
                     await message.answer(f"Сервер {server_id} не найден")
@@ -1089,11 +1509,13 @@ async def flow_charge_amount(message: Message, state: FSMContext) -> None:
                     return
             reply = await _perform_charge(session, account, amount, server)
         await state.clear()
-        await message.answer(reply)
+        await message.answer(reply, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Charge flow failed: %s", type(exc).__name__)
         await state.clear()
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(StateFilter(SnapFlow.amount))
@@ -1121,11 +1543,13 @@ async def flow_snap_amount(message: Message, state: FSMContext) -> None:
                 return
             reply = await _perform_snapshot(session, account, amount)
         await state.clear()
-        await message.answer(reply)
+        await message.answer(reply, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Snapshot flow failed: %s", type(exc).__name__)
         await state.clear()
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 @dp.message(StateFilter(DateFlow.date_text))
@@ -1153,11 +1577,13 @@ async def flow_date_text(message: Message, state: FSMContext) -> None:
                 return
             reply = await _perform_setnext(session, server, charge_at)
         await state.clear()
-        await message.answer(reply)
+        await message.answer(reply, reply_markup=_with_menu_row())
     except Exception as exc:
         logger.warning("Date flow failed: %s", type(exc).__name__)
         await state.clear()
-        await message.answer(f"Ошибка: {_safe_error(exc)}")
+        await message.answer(
+            f"Ошибка: {_safe_error(exc)}", reply_markup=_with_menu_row()
+        )
 
 
 async def main() -> None:
