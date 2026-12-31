@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     ADMIN_PASSWORD: str
     TELEGRAM_BOT_TOKEN: str = ""
     TELEGRAM_ADMIN_CHAT_ID: str = ""
+    PANEL_URL: str = "https://billing.batrak.men"
     SELECTEL_API_TOKEN: str = ""
     SELECTEL_SERVICE_USER: str = ""
     SELECTEL_SERVICE_PASSWORD: str = ""

@@ -87,6 +87,7 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set in .env}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_ADMIN_CHAT_ID: ${TELEGRAM_ADMIN_CHAT_ID:-}
+      PANEL_URL: ${PANEL_URL:-https://billing.batrak.men}
 
 volumes:
   pgdata:

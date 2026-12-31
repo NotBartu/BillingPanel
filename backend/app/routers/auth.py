@@ -1,12 +1,16 @@
+import hashlib
+import hmac
+import json
 import math
 import secrets
 import time
+import urllib.parse
 from collections import deque
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app.config import settings
-from app.schemas import LoginRequest, UsernameOut
+from app.schemas import LoginRequest, TelegramLoginRequest, UsernameOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -62,6 +66,68 @@ async def login(payload: LoginRequest, request: Request) -> UsernameOut:
         )
 
     _login_failures.pop(ip, None)
+    request.session["user"] = settings.ADMIN_USERNAME
+    return UsernameOut(username=settings.ADMIN_USERNAME)
+
+
+@router.post("/telegram", response_model=UsernameOut)
+async def telegram_login(
+    payload: TelegramLoginRequest, request: Request
+) -> UsernameOut:
+    bot_token = settings.TELEGRAM_BOT_TOKEN
+    if not bot_token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Telegram login is not configured",
+        )
+
+    pairs = urllib.parse.parse_qsl(payload.init_data)
+    fields = dict(pairs)
+    received_hash = fields.get("hash")
+    if not received_hash:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid Telegram signature",
+        )
+
+    data_check_string = "\n".join(
+        f"{key}={value}" for key, value in sorted(pairs) if key != "hash"
+    )
+    secret_key = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    calculated_hash = hmac.new(
+        secret_key, data_check_string.encode(), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(calculated_hash, received_hash):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid Telegram signature",
+        )
+
+    try:
+        auth_date = int(fields.get("auth_date") or 0)
+    except (TypeError, ValueError):
+        auth_date = 0
+    if not auth_date or time.time() - auth_date > 86400:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Telegram data is too old",
+        )
+
+    admin_chat_id = settings.TELEGRAM_ADMIN_CHAT_ID
+    if admin_chat_id:
+        telegram_user_id: object = None
+        try:
+            user_data = json.loads(fields.get("user") or "")
+            if isinstance(user_data, dict):
+                telegram_user_id = user_data.get("id")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            telegram_user_id = None
+        if telegram_user_id is None or str(telegram_user_id) != admin_chat_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied for this Telegram user",
+            )
+
     request.session["user"] = settings.ADMIN_USERNAME
     return UsernameOut(username=settings.ADMIN_USERNAME)
 

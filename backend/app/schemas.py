@@ -37,6 +37,10 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class TelegramLoginRequest(BaseModel):
+    init_data: str
+
+
 class UsernameOut(BaseModel):
     username: str
 
