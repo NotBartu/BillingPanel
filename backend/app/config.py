@@ -10,9 +10,11 @@ class Settings(BaseSettings):
     ADMIN_PASSWORD: str
     TELEGRAM_BOT_TOKEN: str = ""
     TELEGRAM_ADMIN_CHAT_ID: str = ""
-    HOSTER_SELECTEL_TOKEN: str = ""
-    HOSTER_CLOUDRU_TOKEN: str = ""
-    HOSTER_FIRSTVDS_API_KEY: str = ""
+    SELECTEL_API_TOKEN: str = ""
+    CLOUD_RU_KEY_ID: str = ""
+    CLOUD_RU_SECRET_ID: str = ""
+    FIRST_VDS_LOGIN: str = ""
+    FIRST_VDS_PASSWORD: str = ""
 
 
 settings = Settings()
