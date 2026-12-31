@@ -1,5 +1,6 @@
 import hashlib
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import quote
@@ -10,6 +11,7 @@ from app.config import settings
 from app.providers.base import (
     BalanceResult,
     ProviderError,
+    ServiceRecord,
     TransactionRecord,
     to_utc_aware,
 )
@@ -18,6 +20,7 @@ IAM_TOKEN_URL = "https://iam.api.cloud.ru/api/v1/auth/token"
 BILLING_BASE_URL = "https://billing.api.cloud.ru"
 ORGANIZATION_BASE_URL = "https://organization.api.cloud.ru"
 PAGE_SIZE = 5000
+IP_RE = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
 
 
 class CloudRuAdapter:
@@ -120,9 +123,15 @@ class CloudRuAdapter:
             raise ProviderError("Cloud.ru: invalid balance value") from exc
         return BalanceResult(value=value, currency="RUB")
 
-    async def fetch_transactions(self, since: datetime) -> list[TransactionRecord]:
-        start_date = _iso_z(since)
-        end_date = _iso_z(datetime.now(timezone.utc))
+    async def fetch_consumption_rows(
+        self, days: int, start: datetime | None = None
+    ) -> list[dict[str, Any]]:
+        end_dt = datetime.now(timezone.utc)
+        start_dt = (
+            to_utc_aware(start) if start is not None else end_dt - timedelta(days=days)
+        )
+        start_date = _iso_z(start_dt)
+        end_date = _iso_z(end_dt)
         rows: list[dict[str, Any]] = []
         page_token: str | None = None
         seen_tokens: set[str] = set()
@@ -166,24 +175,29 @@ class CloudRuAdapter:
             by_id[key] = None if is_deleted else row
         valid_rows = [row for row in by_id.values() if row is not None]
         valid_rows.extend(anonymous)
+        return valid_rows
 
-        totals: dict[tuple[str, str], Decimal] = {}
-        for row in valid_rows:
+    async def fetch_transactions(self, since: datetime) -> list[TransactionRecord]:
+        rows = await self.fetch_consumption_rows(settings.SYNC_LOOKBACK_DAYS, since)
+        totals: dict[tuple[str, str, str], Decimal] = {}
+        for row in rows:
             usedate = row.get("usedate")
             if not isinstance(usedate, str) or len(usedate) < 10:
                 continue
             day = usedate[:10]
             servname = str(row.get("servname") or "")
+            resource_raw = row.get("resource_id")
+            resource_id = str(resource_raw).strip() if resource_raw is not None else ""
             raw_amount = row.get("amount_nds")
             try:
                 amount = Decimal(str(raw_amount if raw_amount is not None else 0))
             except (InvalidOperation, ValueError) as exc:
                 raise ProviderError("Cloud.ru: invalid consumption amount") from exc
-            key = (day, servname)
+            key = (day, servname, resource_id)
             totals[key] = totals.get(key, Decimal("0")) + amount
 
         records: list[TransactionRecord] = []
-        for (day, servname), total in totals.items():
+        for (day, servname, resource_id), total in totals.items():
             rounded = total.quantize(Decimal("0.01"))
             if rounded == 0:
                 continue
@@ -191,7 +205,9 @@ class CloudRuAdapter:
                 day_dt = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
             except ValueError:
                 continue
-            digest = hashlib.sha256(f"{day}|{servname}".encode("utf-8")).hexdigest()
+            digest = hashlib.sha256(
+                f"{day}|{servname}|{resource_id}".encode("utf-8")
+            ).hexdigest()
             records.append(
                 TransactionRecord(
                     external_id=f"cloudru:charge:{digest}",
@@ -200,10 +216,54 @@ class CloudRuAdapter:
                     currency="RUB",
                     happened_at=day_dt,
                     note=servname,
+                    server_external_id=resource_id or None,
                 )
             )
         records.sort(key=lambda record: record.happened_at)
         return records
+
+    async def fetch_services(self) -> list[ServiceRecord]:
+        rows = await self.fetch_consumption_rows(30)
+        grouped: dict[str, dict[str, str]] = {}
+        for row in rows:
+            resource_raw = row.get("resource_id")
+            resource_id = str(resource_raw).strip() if resource_raw is not None else ""
+            if not resource_id:
+                resource_id = "?"
+            servname = str(row.get("servname") or "")
+            resource_name = str(row.get("resource_name") or "")
+            entry = grouped.setdefault(
+                resource_id, {"servname": "", "resource_name": ""}
+            )
+            if not entry["servname"] and servname:
+                entry["servname"] = servname
+            if not entry["resource_name"] and resource_name:
+                entry["resource_name"] = resource_name
+
+        services: list[ServiceRecord] = []
+        for resource_id in sorted(grouped):
+            entry = grouped[resource_id]
+            servname = entry["servname"]
+            resource_name = entry["resource_name"] or servname
+            ip: str | None = None
+            name = resource_name
+            if "direct ip" in servname.lower():
+                match = IP_RE.search(resource_name)
+                if match:
+                    ip = match.group(0)
+                    name = ip
+            if not name:
+                name = servname or resource_id
+            services.append(
+                ServiceRecord(
+                    external_id=resource_id,
+                    name=name,
+                    plan=servname,
+                    ip=ip,
+                    note=resource_name,
+                )
+            )
+        return services
 
 
 def _iso_z(value: datetime) -> str:

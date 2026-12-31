@@ -11,6 +11,8 @@ from app.models import (
     Account,
     BalanceSnapshot,
     Provider,
+    Server,
+    ServerCycle,
     SnapshotSource,
     Transaction,
     TransactionKind,
@@ -45,6 +47,7 @@ def _safe_error(exc: Exception) -> str:
     message = str(exc) or type(exc).__name__
     for secret in (
         settings.SELECTEL_API_TOKEN,
+        settings.SELECTEL_SERVICE_PASSWORD,
         settings.CLOUD_RU_SECRET_ID,
         settings.FIRST_VDS_PASSWORD,
     ):
@@ -118,6 +121,53 @@ async def sync_account(session: AsyncSession, account: Account) -> SyncResult:
     except Exception as exc:
         errors.append(_safe_error(exc))
 
+    server_cache: dict[str, Server | None] = {}
+
+    # Services are fetched before transactions so new transactions can be linked
+    # to the servers imported in the same sync run.
+    try:
+        services = await adapter.fetch_services()
+        for record in services:
+            if not record.external_id:
+                continue
+            if record.external_id in server_cache:
+                server = server_cache[record.external_id]
+            else:
+                server = await session.scalar(
+                    select(Server).where(
+                        Server.account_id == account.id,
+                        Server.external_id == record.external_id,
+                    )
+                )
+                server_cache[record.external_id] = server
+            if server is not None:
+                if server.name != record.name:
+                    server.name = record.name
+                if server.plan != record.plan:
+                    server.plan = record.plan
+                if server.ip != record.ip:
+                    server.ip = record.ip
+                if server.note != record.note:
+                    server.note = record.note
+            else:
+                server = Server(
+                    account_id=account.id,
+                    external_id=record.external_id,
+                    name=record.name,
+                    plan=record.plan,
+                    ip=record.ip,
+                    note=record.note,
+                    cycle=ServerCycle.balance,
+                    currency=account.currency,
+                    price=None,
+                )
+                session.add(server)
+                server_cache[record.external_id] = server
+        if services:
+            await session.flush()
+    except Exception as exc:
+        errors.append(_safe_error(exc))
+
     try:
         since = now - timedelta(days=settings.SYNC_LOOKBACK_DAYS)
         records = await adapter.fetch_transactions(since)
@@ -129,9 +179,24 @@ async def sync_account(session: AsyncSession, account: Account) -> SyncResult:
             if not record.external_id or record.external_id in seen:
                 continue
             seen.add(record.external_id)
+            server_id: int | None = None
+            if record.server_external_id:
+                if record.server_external_id in server_cache:
+                    server = server_cache[record.server_external_id]
+                else:
+                    server = await session.scalar(
+                        select(Server).where(
+                            Server.account_id == account.id,
+                            Server.external_id == record.server_external_id,
+                        )
+                    )
+                    server_cache[record.server_external_id] = server
+                if server is not None and server.id is not None:
+                    server_id = server.id
             new_transactions.append(
                 Transaction(
                     account_id=account.id,
+                    server_id=server_id,
                     kind=TransactionKind(record.kind),
                     amount=record.amount,
                     currency=record.currency,

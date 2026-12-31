@@ -11,6 +11,15 @@ class BalanceResult:
 
 
 @dataclass
+class ServiceRecord:
+    external_id: str
+    name: str
+    plan: str
+    ip: str | None
+    note: str | None = None
+
+
+@dataclass
 class TransactionRecord:
     external_id: str
     kind: str
@@ -18,6 +27,7 @@ class TransactionRecord:
     currency: str
     happened_at: datetime
     note: str | None
+    server_external_id: str | None = None
 
 
 class ProviderError(Exception):
@@ -34,3 +44,5 @@ class ProviderAdapter(Protocol):
     async def fetch_balance(self) -> BalanceResult: ...
 
     async def fetch_transactions(self, since: datetime) -> list[TransactionRecord]: ...
+
+    async def fetch_services(self) -> list[ServiceRecord]: ...

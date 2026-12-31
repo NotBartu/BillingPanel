@@ -9,6 +9,7 @@ from app.config import settings
 from app.providers.base import (
     BalanceResult,
     ProviderError,
+    ServiceRecord,
     TransactionRecord,
     to_utc_aware,
 )
@@ -221,6 +222,35 @@ class FirstVdsAdapter:
         currency = _normalize_currency(val(user.get("$currency")))
         return BalanceResult(value=amount, currency=currency)
 
+    async def fetch_services(self) -> list[ServiceRecord]:
+        doc = await self._request_doc("vds", {"p_cnt": "1000", "p_num": "1"})
+        services: list[ServiceRecord] = []
+        for row in as_array(doc.get("elem")):
+            if not isinstance(row, dict):
+                continue
+            external_id = val(row.get("id"))
+            if not external_id:
+                continue
+            full_name = val(row.get("name"))
+            domain = val(row.get("domain"))
+            name = domain or full_name or external_id
+            plan = "VDS"
+            if full_name and " #" in full_name:
+                prefix = full_name.split(" #", 1)[0].strip()
+                if prefix:
+                    plan = prefix
+            ip = val(row.get("ip")) or None
+            services.append(
+                ServiceRecord(
+                    external_id=external_id,
+                    name=name,
+                    plan=plan,
+                    ip=ip,
+                    note=full_name,
+                )
+            )
+        return services
+
     async def fetch_transactions(self, since: datetime) -> list[TransactionRecord]:
         since_utc = to_utc_aware(since)
         records: list[TransactionRecord] = []
@@ -285,6 +315,7 @@ class FirstVdsAdapter:
             if happened_at is None or happened_at < since:
                 continue
             note = val(row.get("locale_name")) or val(row.get("intname")) or "Expense"
+            main_item = val(row.get("main_item")) or val(row.get("item"))
             records.append(
                 TransactionRecord(
                     external_id=f"firstvds:expense:{row_id}",
@@ -293,6 +324,7 @@ class FirstVdsAdapter:
                     currency="RUB",
                     happened_at=happened_at,
                     note=note,
+                    server_external_id=main_item or None,
                 )
             )
         return records
