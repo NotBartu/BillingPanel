@@ -14,7 +14,15 @@ from starlette.middleware.sessions import SessionMiddleware
 from app import scheduler
 from app.config import settings
 from app.db import engine
-from app.routers import accounts, auth, dashboard, providers, servers, transactions
+from app.routers import (
+    accounts,
+    auth,
+    dashboard,
+    providers,
+    servers,
+    sync,
+    transactions,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -67,6 +75,7 @@ app.include_router(accounts.router, prefix="/api")
 app.include_router(servers.router, prefix="/api")
 app.include_router(transactions.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
+app.include_router(sync.router, prefix="/api")
 
 
 class SPAStaticFiles(StaticFiles):

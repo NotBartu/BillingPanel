@@ -530,6 +530,26 @@ a:focus-visible {
   gap: 6px;
 }
 
+.sync-message {
+  margin-top: 4px;
+  font-size: 11.5px;
+  text-align: right;
+  color: var(--muted);
+}
+
+.sync-message.sync-success {
+  color: var(--green);
+}
+
+.sync-error {
+  color: var(--red);
+  max-width: 260px;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .amount-topup {
   color: var(--green);
 }

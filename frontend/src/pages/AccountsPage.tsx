@@ -15,6 +15,7 @@ import type {
   Provider,
   Snapshot,
   SnapshotCreate,
+  SyncResult,
 } from '../types';
 
 export default function AccountsPage() {
@@ -32,6 +33,10 @@ export default function AccountsPage() {
   const [snapshots, setSnapshots] = useState<Record<number, Snapshot[]>>({});
   const [snapshotsLoading, setSnapshotsLoading] = useState<Record<number, boolean>>({});
   const [snapshotErrors, setSnapshotErrors] = useState<Record<number, string | null>>({});
+
+  const [syncing, setSyncing] = useState<Record<number, boolean>>({});
+  const [syncMessages, setSyncMessages] = useState<Record<number, string | null>>({});
+  const [syncErrors, setSyncErrors] = useState<Record<number, string | null>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -101,6 +106,35 @@ export default function AccountsPage() {
     setVersion((value) => value + 1);
     if (expandedId === accountId) {
       void loadSnapshots(accountId);
+    }
+  };
+
+  const handleSync = async (account: Account) => {
+    setSyncing((prev) => ({ ...prev, [account.id]: true }));
+    setSyncMessages((prev) => ({ ...prev, [account.id]: null }));
+    setSyncErrors((prev) => ({ ...prev, [account.id]: null }));
+    try {
+      const result = await post<SyncResult>(`/accounts/${account.id}/sync`);
+      setVersion((value) => value + 1);
+      if (result.error) {
+        setSyncErrors((prev) => ({ ...prev, [account.id]: result.error }));
+      } else {
+        const parts: string[] = [];
+        if (result.balance !== null) {
+          parts.push(`баланс: ${fmtMoney(result.balance, account.currency)}`);
+        }
+        if (result.transactions_added > 0) {
+          parts.push(`+${result.transactions_added} транзакций`);
+        }
+        setSyncMessages((prev) => ({
+          ...prev,
+          [account.id]: parts.join(', ') || 'синхронизировано',
+        }));
+      }
+    } catch (err) {
+      setSyncErrors((prev) => ({ ...prev, [account.id]: errorMessage(err) }));
+    } finally {
+      setSyncing((prev) => ({ ...prev, [account.id]: false }));
     }
   };
 
@@ -189,6 +223,19 @@ export default function AccountsPage() {
                           )}
                         </>
                       )}
+                      {account.last_sync_at && (
+                        <div className="cell-sub" title={fmtDate(account.last_sync_at)}>
+                          Синхр.: {fmtDate(account.last_sync_at)}
+                        </div>
+                      )}
+                      {account.last_sync_error && (
+                        <div
+                          className="cell-sub sync-error"
+                          title={account.last_sync_error}
+                        >
+                          {account.last_sync_error}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <div className="action-group">
@@ -198,6 +245,14 @@ export default function AccountsPage() {
                           onClick={() => setSnapshotAccount(account)}
                         >
                           Баланс
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void handleSync(account)}
+                          disabled={syncing[account.id]}
+                        >
+                          {syncing[account.id] ? '…' : 'Синхронизировать'}
                         </button>
                         <button
                           type="button"
@@ -224,6 +279,19 @@ export default function AccountsPage() {
                           Удалить
                         </button>
                       </div>
+                      {syncErrors[account.id] && (
+                        <div
+                          className="sync-message sync-error"
+                          title={syncErrors[account.id] ?? undefined}
+                        >
+                          {syncErrors[account.id]}
+                        </div>
+                      )}
+                      {syncMessages[account.id] && (
+                        <div className="sync-message sync-success">
+                          {syncMessages[account.id]}
+                        </div>
+                      )}
                     </td>
                   </tr>
                   {expandedId === account.id && (

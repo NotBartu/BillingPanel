@@ -21,6 +21,16 @@ export interface Account {
   created_at: string;
   last_balance: number | null;
   last_balance_at: string | null;
+  last_sync_at: string | null;
+  last_sync_error: string | null;
+}
+
+export interface SyncResult {
+  account_id: number;
+  balance: number | null;
+  snapshots_added: number;
+  transactions_added: number;
+  error: string | null;
 }
 
 export interface Snapshot {

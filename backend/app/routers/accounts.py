@@ -19,7 +19,9 @@ from app.schemas import (
     AccountUpdate,
     SnapshotCreate,
     SnapshotOut,
+    SyncResultOut,
 )
+from app.services.sync import sync_account as sync_account_service
 
 router = APIRouter(
     prefix="/accounts", tags=["accounts"], dependencies=[Depends(require_user)]
@@ -61,6 +63,8 @@ def _to_account_out(
         created_at=account.created_at,
         last_balance=float(last_value) if last_value is not None else None,
         last_balance_at=last_taken_at,
+        last_sync_at=account.last_sync_at,
+        last_sync_error=account.last_sync_error,
     )
 
 
@@ -192,6 +196,16 @@ async def delete_account(
     await session.delete(account)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{account_id}/sync", response_model=SyncResultOut)
+async def sync_account(
+    account_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> SyncResultOut:
+    account = await _get_account_or_404(session, account_id)
+    result = await sync_account_service(session, account)
+    return SyncResultOut(**result.to_dict())
 
 
 @router.get("/{account_id}/snapshots", response_model=list[SnapshotOut])

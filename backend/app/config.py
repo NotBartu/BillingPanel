@@ -13,8 +13,11 @@ class Settings(BaseSettings):
     SELECTEL_API_TOKEN: str = ""
     CLOUD_RU_KEY_ID: str = ""
     CLOUD_RU_SECRET_ID: str = ""
+    CLOUD_RU_AGREEMENT_ID: str = ""
     FIRST_VDS_LOGIN: str = ""
     FIRST_VDS_PASSWORD: str = ""
+    SYNC_INTERVAL_MINUTES: int = 360
+    SYNC_LOOKBACK_DAYS: int = 30
 
 
 settings = Settings()

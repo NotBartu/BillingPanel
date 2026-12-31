@@ -62,6 +62,20 @@ class AccountOut(BaseModel):
     created_at: UTCDateTime
     last_balance: float | None
     last_balance_at: UTCDateTime | None
+    last_sync_at: UTCDateTime | None
+    last_sync_error: str | None
+
+
+class SyncResultOut(BaseModel):
+    account_id: int
+    balance: float | None
+    snapshots_added: int
+    transactions_added: int
+    error: str | None
+
+
+class SyncAllOut(BaseModel):
+    results: list[SyncResultOut]
 
 
 class AccountCreate(BaseModel):

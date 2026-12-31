@@ -100,6 +100,10 @@ class Account(Base):
     archived: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    last_sync_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     provider: Mapped[Provider] = relationship(back_populates="accounts")
     servers: Mapped[list["Server"]] = relationship(back_populates="account")
