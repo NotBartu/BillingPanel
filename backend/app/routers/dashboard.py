@@ -10,7 +10,8 @@ from app.db import get_session
 from app.models import Server, Transaction, TransactionKind
 from app.routers.accounts import list_account_dtos
 from app.routers.transactions import list_transaction_dtos
-from app.schemas import DashboardOut
+from app.schemas import DashboardOut, ForecastOut
+from app.services.forecast import compute_forecast
 
 router = APIRouter(
     prefix="/dashboard", tags=["dashboard"], dependencies=[Depends(require_user)]
@@ -45,6 +46,19 @@ async def get_dashboard(session: AsyncSession = Depends(get_session)) -> Dashboa
 
     servers_count = await session.scalar(select(func.count()).select_from(Server))
     accounts = await list_account_dtos(session)
+    for account in accounts:
+        if account.archived:
+            continue
+        forecast = await compute_forecast(session, account.id)
+        account.forecast = ForecastOut(
+            account_id=forecast.account_id,
+            avg_daily_charge=forecast.avg_daily_charge,
+            days_left=forecast.days_left,
+            depletion_date=forecast.depletion_date,
+            recommended_topup_30d=forecast.recommended_topup_30d,
+            currency=forecast.currency,
+            balance=forecast.balance,
+        )
     recent_transactions = await list_transaction_dtos(session, limit=10)
 
     return DashboardOut(

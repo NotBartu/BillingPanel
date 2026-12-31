@@ -50,6 +50,16 @@ class ProviderOut(BaseModel):
     kind: str
 
 
+class ForecastOut(BaseModel):
+    account_id: int
+    avg_daily_charge: float | None
+    days_left: float | None
+    depletion_date: UTCDateTime | None
+    recommended_topup_30d: float | None
+    currency: str
+    balance: float | None
+
+
 class AccountOut(BaseModel):
     id: int
     provider_id: int
@@ -64,6 +74,7 @@ class AccountOut(BaseModel):
     last_balance_at: UTCDateTime | None
     last_sync_at: UTCDateTime | None
     last_sync_error: str | None
+    forecast: ForecastOut | None = None
 
 
 class SyncResultOut(BaseModel):

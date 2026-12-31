@@ -104,6 +104,9 @@ class Account(Base):
         DateTime(timezone=True), nullable=True
     )
     last_sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_alert_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     provider: Mapped[Provider] = relationship(back_populates="accounts")
     servers: Mapped[list["Server"]] = relationship(back_populates="account")

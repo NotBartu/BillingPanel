@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     FIRST_VDS_PASSWORD: str = ""
     SYNC_INTERVAL_MINUTES: int = 360
     SYNC_LOOKBACK_DAYS: int = 30
+    ALERT_BALANCE_RUB: float = 500.0
+    ALERT_DAYS_LEFT: float = 3.0
+    ALERT_CHECK_HOUR: int = 9
 
 
 settings = Settings()

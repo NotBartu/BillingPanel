@@ -9,6 +9,16 @@ export interface Provider {
   kind: string;
 }
 
+export interface Forecast {
+  account_id: number;
+  avg_daily_charge: number | null;
+  days_left: number | null;
+  depletion_date: string | null;
+  recommended_topup_30d: number | null;
+  currency: string;
+  balance: number | null;
+}
+
 export interface Account {
   id: number;
   provider_id: number;
@@ -23,6 +33,7 @@ export interface Account {
   last_balance_at: string | null;
   last_sync_at: string | null;
   last_sync_error: string | null;
+  forecast: Forecast | null;
 }
 
 export interface SyncResult {

@@ -90,7 +90,7 @@ export default function DashboardPage() {
                   <tr>
                     <th>Название</th>
                     <th>Провайдер</th>
-                    <th className="align-right">Последний баланс</th>
+                    <th className="align-right">Баланс и прогноз</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -101,33 +101,87 @@ export default function DashboardPage() {
                       </td>
                     </tr>
                   ) : (
-                    data.accounts.map((account) => (
-                      <tr key={account.id}>
-                        <td>
-                          <div className="name-cell">
-                            <span className="strong">{account.name}</span>
-                            {account.archived && <span className="badge badge-archived">архив</span>}
-                          </div>
-                        </td>
-                        <td className="muted">{account.provider_name}</td>
-                        <td className="align-right">
-                          {account.last_balance === null ? (
-                            <span className="muted">—</span>
-                          ) : (
-                            <>
-                              <div className="strong">
-                                {fmtMoney(account.last_balance, account.currency)}
-                              </div>
-                              {account.last_balance_at && (
-                                <div className="cell-sub">
-                                  {fmtRelativeDay(account.last_balance_at)}
-                                </div>
+                    data.accounts.map((account) => {
+                      const forecast = account.forecast;
+                      const balance = forecast?.balance ?? account.last_balance;
+                      const currency = forecast?.currency ?? account.currency;
+                      const daysLeft = forecast?.days_left;
+                      const forecastClass =
+                        daysLeft === null || daysLeft === undefined
+                          ? ''
+                          : daysLeft <= 3
+                            ? 'forecast-danger'
+                            : daysLeft <= 7
+                              ? 'forecast-warn'
+                              : 'forecast-ok';
+                      return (
+                        <tr key={account.id}>
+                          <td>
+                            <div className="name-cell">
+                              <span className="strong">{account.name}</span>
+                              {account.archived && (
+                                <span className="badge badge-archived">архив</span>
                               )}
-                            </>
-                          )}
-                        </td>
-                      </tr>
-                    ))
+                            </div>
+                          </td>
+                          <td className="muted">{account.provider_name}</td>
+                          <td className="align-right">
+                            {balance === null ? (
+                              <span className="muted">—</span>
+                            ) : (
+                              <>
+                                <div className="strong">
+                                  Баланс: {fmtMoney(balance, currency)}
+                                </div>
+                                {forecast?.avg_daily_charge !== null &&
+                                  forecast?.avg_daily_charge !== undefined && (
+                                    <div className="cell-sub">
+                                      ≈ {fmtMoney(forecast.avg_daily_charge, forecast.currency)}
+                                      /день
+                                    </div>
+                                  )}
+                                {daysLeft !== null && daysLeft !== undefined && (
+                                  <>
+                                    <div className={`cell-sub ${forecastClass}`}>
+                                      хватит на{' '}
+                                      {daysLeft.toLocaleString('ru-RU', {
+                                        maximumFractionDigits: 1,
+                                      })}{' '}
+                                      дн.
+                                    </div>
+                                    {forecast?.depletion_date && (
+                                      <div className={`cell-sub ${forecastClass}`}>
+                                        до {fmtDate(forecast.depletion_date)}
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                                {forecast && forecast.days_left === null && (
+                                  <div className="cell-sub">прогноз недоступен</div>
+                                )}
+                                {forecast?.recommended_topup_30d !== null &&
+                                  forecast?.recommended_topup_30d !== undefined &&
+                                  forecast.recommended_topup_30d > 0 && (
+                                    <div className="cell-sub">
+                                      рекомендуется пополнить ~
+                                      {fmtMoney(
+                                        forecast.recommended_topup_30d,
+                                        forecast.currency,
+                                      )}{' '}
+                                      (на 30 дней)
+                                    </div>
+                                  )}
+                                {account.last_balance_at && !forecast && (
+                                  <div className="cell-sub">
+                                    {fmtRelativeDay(account.last_balance_at)}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

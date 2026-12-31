@@ -558,6 +558,18 @@ a:focus-visible {
   color: var(--red);
 }
 
+.forecast-danger {
+  color: var(--red);
+}
+
+.forecast-warn {
+  color: #f4b860;
+}
+
+.forecast-ok {
+  color: var(--green);
+}
+
 /* Badges */
 
 .badge {
