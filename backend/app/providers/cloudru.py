@@ -22,6 +22,17 @@ ORGANIZATION_BASE_URL = "https://organization.api.cloud.ru"
 PAGE_SIZE = 5000
 IP_RE = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
 
+_VM_MARKERS = ("виртуальная машина", "virtual machine")
+
+
+def _is_vm_resource(servname: str, resource_name: str) -> bool:
+    """True when the consumption resource is a virtual machine instance."""
+    name_low = (resource_name or "").lower()
+    if name_low.startswith("vm-") and "disk" not in name_low:
+        return True
+    serv_low = (servname or "").lower()
+    return any(marker in serv_low for marker in _VM_MARKERS)
+
 
 class CloudRuAdapter:
     def __init__(self, key_id: str, secret: str, agreement_id: str) -> None:
@@ -245,6 +256,10 @@ class CloudRuAdapter:
             entry = grouped[resource_id]
             servname = entry["servname"]
             resource_name = entry["resource_name"] or servname
+            # Only virtual machines are imported as servers; disks, object
+            # storage and floating IPs stay transaction-level (no server link).
+            if not _is_vm_resource(servname, resource_name):
+                continue
             ip: str | None = None
             name = resource_name
             if "direct ip" in servname.lower():
