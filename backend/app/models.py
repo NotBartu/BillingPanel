@@ -142,6 +142,12 @@ class Server(Base):
     )
     discount_pct: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_charge_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reminded_charge_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     archived: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )

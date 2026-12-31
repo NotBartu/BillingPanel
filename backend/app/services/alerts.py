@@ -7,7 +7,14 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import Account, Provider, Transaction, TransactionKind, utcnow
+from app.models import (
+    Account,
+    Provider,
+    Server,
+    Transaction,
+    TransactionKind,
+    utcnow,
+)
 from app.services.forecast import compute_forecast
 
 logger = logging.getLogger(__name__)
@@ -28,6 +35,20 @@ RU_MONTH_NAMES = (
 )
 
 ALERT_COOLDOWN = timedelta(hours=20)
+
+CYCLE_DAYS = {
+    "monthly": 30,
+    "quarterly": 91,
+    "semiannual": 182,
+    "annual": 365,
+}
+
+RU_CYCLE_NAMES = {
+    "monthly": "раз в месяц",
+    "quarterly": "раз в 3 месяца",
+    "semiannual": "раз в 6 месяцев",
+    "annual": "раз в год",
+}
 
 
 def month_name_ru(month: int) -> str:
@@ -160,6 +181,84 @@ async def run_alert_check_job() -> None:
                     type(exc).__name__,
                 )
     logger.info("Alert check finished: accounts=%d sent=%d", checked, sent)
+
+
+async def check_server_charge_reminders(session: AsyncSession) -> int:
+    rows = (
+        await session.execute(
+            select(Server, Account.name, Provider.name)
+            .join(Account, Server.account_id == Account.id)
+            .join(Provider, Account.provider_id == Provider.id)
+            .where(
+                Server.archived.is_(False),
+                Account.archived.is_(False),
+                Server.next_charge_at.is_not(None),
+            )
+            .order_by(Server.id)
+        )
+    ).all()
+
+    now = utcnow()
+    sent_count = 0
+    for server, account_name, provider_name in rows:
+        try:
+            next_charge_at = _ensure_utc(server.next_charge_at)
+            days_left = (next_charge_at.date() - now.date()).days
+            if days_left > settings.CHARGE_REMIND_DAYS:
+                continue
+            if (
+                server.reminded_charge_at is not None
+                and _ensure_utc(server.reminded_charge_at) == next_charge_at
+            ):
+                continue
+
+            lines = [
+                f"📅 {provider_name} · {account_name}: "
+                f"списание за сервер «{server.name}»"
+            ]
+            details: list[str] = []
+            if server.price is not None:
+                quantized = Decimal(server.price).quantize(Decimal("0.01"))
+                price_text = f"{quantized:,.2f}".replace(",", " ").replace(".", ",")
+                details.append(f"{price_text} {server.currency}")
+            cycle_name = RU_CYCLE_NAMES.get(server.cycle.value)
+            if cycle_name is not None:
+                details.append(f"({cycle_name})")
+            if details:
+                lines.append(" ".join(details))
+
+            if days_left >= 0:
+                timing = f"через {days_left} дн."
+            elif days_left == -1:
+                timing = "вчера"
+            else:
+                timing = f"просрочено на {-days_left} дн."
+            lines.append(
+                f"Списание {timing} (дата {next_charge_at.strftime('%d.%m.%Y')})"
+            )
+
+            if await notify(session, "\n".join(lines)):
+                server.reminded_charge_at = next_charge_at
+                sent_count += 1
+        except Exception as exc:
+            logger.warning(
+                "Charge reminder failed for server %d: %s",
+                server.id,
+                type(exc).__name__,
+            )
+            continue
+
+    if sent_count:
+        await session.commit()
+    return sent_count
+
+
+async def run_charge_reminder_job() -> None:
+    from app.db import async_session_maker
+
+    async with async_session_maker() as session:
+        sent = await check_server_charge_reminders(session)
+    logger.info("Charge reminders finished: sent=%d", sent)
 
 
 def _previous_month_bounds(now: datetime) -> tuple[datetime, datetime]:

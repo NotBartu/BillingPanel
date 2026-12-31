@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { del, errorMessage, get, patch, post } from '../api';
-import { cycleLabel, fmtMoney } from '../format';
+import { chargeHint, cycleLabel, fmtDate, fmtMoney } from '../format';
 import { Modal } from '../Modal';
 import type { Account, Server, ServerCreate, ServerPatch } from '../types';
 
@@ -110,6 +110,7 @@ export default function ServersPage() {
               <th>Аккаунт</th>
               <th>Сервер</th>
               <th>Тариф</th>
+              <th>Списание</th>
               <th>IP</th>
               <th className="align-right">Цена</th>
               <th className="align-right">Скидка</th>
@@ -119,13 +120,13 @@ export default function ServersPage() {
           <tbody>
             {loading && servers.length === 0 ? (
               <tr>
-                <td colSpan={7} className="empty-cell">
+                <td colSpan={8} className="empty-cell">
                   Загрузка…
                 </td>
               </tr>
             ) : servers.length === 0 ? (
               <tr>
-                <td colSpan={7} className="empty-cell">
+                <td colSpan={8} className="empty-cell">
                   Серверов пока нет
                 </td>
               </tr>
@@ -141,6 +142,18 @@ export default function ServersPage() {
                     {server.note && <div className="cell-sub note-text">{server.note}</div>}
                   </td>
                   <td>{server.plan}</td>
+                  <td className="nowrap">
+                    {server.next_charge_at ? (
+                      <>
+                        <div>{fmtDate(server.next_charge_at)}</div>
+                        <div className="cell-sub charge-hint">
+                          {chargeHint(server.next_charge_at)}
+                        </div>
+                      </>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
+                  </td>
                   <td className="nowrap">
                     {server.ip ? server.ip : <span className="muted">—</span>}
                   </td>
@@ -242,6 +255,8 @@ function ServerModal({ accounts, server, defaultAccountId, onClose, onSaved }: S
       : '',
   );
   const [note, setNote] = useState(server?.note ?? '');
+  const initialChargeDate = server?.next_charge_at ? server.next_charge_at.slice(0, 10) : '';
+  const [chargeDate, setChargeDate] = useState(initialChargeDate);
   const [archived, setArchived] = useState(server?.archived ?? false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -287,6 +302,9 @@ function ServerModal({ accounts, server, defaultAccountId, onClose, onSaved }: S
       }
     }
 
+    const trimmedChargeDate = chargeDate.trim();
+    const nextChargeAt = trimmedChargeDate ? `${trimmedChargeDate}T12:00:00Z` : null;
+
     setSaving(true);
     try {
       if (server) {
@@ -318,6 +336,9 @@ function ServerModal({ accounts, server, defaultAccountId, onClose, onSaved }: S
         if (trimmedNote !== (server.note ?? '')) {
           payload.note = trimmedNote;
         }
+        if (trimmedChargeDate !== initialChargeDate) {
+          payload.next_charge_at = nextChargeAt;
+        }
         if (archived !== server.archived) {
           payload.archived = archived;
         }
@@ -331,6 +352,7 @@ function ServerModal({ accounts, server, defaultAccountId, onClose, onSaved }: S
           plan: trimmedPlan,
           currency: trimmedCurrency,
           cycle,
+          next_charge_at: nextChargeAt,
         };
         if (trimmedIp) {
           payload.ip = trimmedIp;
@@ -464,6 +486,16 @@ function ServerModal({ accounts, server, defaultAccountId, onClose, onSaved }: S
               onChange={(event) => setDiscount(event.target.value)}
             />
           </div>
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="server-next-charge">Дата следующего списания</label>
+          <input
+            id="server-next-charge"
+            type="date"
+            value={chargeDate}
+            onChange={(event) => setChargeDate(event.target.value)}
+          />
         </div>
 
         <div className="form-field">

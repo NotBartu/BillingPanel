@@ -26,6 +26,7 @@ def _to_server_out(server: Server) -> ServerOut:
         if server.discount_pct is not None
         else None,
         note=server.note,
+        next_charge_at=server.next_charge_at,
         archived=server.archived,
         created_at=server.created_at,
     )
@@ -72,6 +73,7 @@ async def create_server(
         cycle=ServerCycle(payload.cycle),
         discount_pct=payload.discount_pct,
         note=payload.note,
+        next_charge_at=payload.next_charge_at,
     )
     session.add(server)
     await session.flush()
@@ -104,6 +106,8 @@ async def update_server(
         server.discount_pct = payload.discount_pct
     if "note" in fields:
         server.note = payload.note
+    if "next_charge_at" in fields:
+        server.next_charge_at = payload.next_charge_at
     if "archived" in fields:
         server.archived = payload.archived
     await session.flush()

@@ -64,6 +64,7 @@ export interface Server {
   cycle: string;
   discount_pct: number | null;
   note: string | null;
+  next_charge_at: string | null;
   archived: boolean;
   created_at: string;
 }
@@ -128,6 +129,7 @@ export interface ServerCreate {
   cycle?: string;
   discount_pct?: number | null;
   note?: string;
+  next_charge_at?: string | null;
 }
 
 export interface ServerPatch {
@@ -140,6 +142,7 @@ export interface ServerPatch {
   cycle?: string;
   discount_pct?: number | null;
   note?: string;
+  next_charge_at?: string | null;
   archived?: boolean;
 }
 

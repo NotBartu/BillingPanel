@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -27,6 +27,13 @@ from app.schemas import (
 router = APIRouter(
     prefix="/transactions", tags=["transactions"], dependencies=[Depends(require_user)]
 )
+
+CHARGE_CYCLE_DAYS = {
+    "monthly": 30,
+    "quarterly": 91,
+    "semiannual": 182,
+    "annual": 365,
+}
 
 
 def _transaction_select():
@@ -170,6 +177,16 @@ async def create_transaction(
         note=payload.note,
     )
     session.add(tx)
+    if tx.kind == TransactionKind.charge and tx.server_id is not None:
+        linked_server = await session.get(Server, tx.server_id)
+        if linked_server is not None:
+            cycle_days = CHARGE_CYCLE_DAYS.get(linked_server.cycle.value)
+            if cycle_days is not None and linked_server.next_charge_at is not None:
+                next_charge = ensure_utc(linked_server.next_charge_at)
+                happened_at = ensure_utc(tx.happened_at)
+                while next_charge <= happened_at:
+                    next_charge += timedelta(days=cycle_days)
+                linked_server.next_charge_at = next_charge
     try:
         await session.flush()
     except IntegrityError:

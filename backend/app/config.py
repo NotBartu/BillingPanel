@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     ALERT_BALANCE_RUB: float = 500.0
     ALERT_DAYS_LEFT: float = 3.0
     ALERT_CHECK_HOUR: int = 9
+    CHARGE_REMIND_DAYS: int = 3
 
 
 settings = Settings()

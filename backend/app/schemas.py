@@ -139,6 +139,7 @@ class ServerOut(BaseModel):
     cycle: str
     discount_pct: float | None
     note: str | None
+    next_charge_at: UTCDateTime | None
     archived: bool
     created_at: UTCDateTime
 
@@ -153,11 +154,17 @@ class ServerCreate(BaseModel):
     cycle: ServerCycleLiteral = "balance"
     discount_pct: float | None = None
     note: str | None = None
+    next_charge_at: datetime | None = None
 
     @field_validator("price", "discount_pct")
     @classmethod
     def validate_finite(cls, value: float | None) -> float | None:
         return _check_finite(value)
+
+    @field_validator("next_charge_at")
+    @classmethod
+    def normalize_next_charge_at(cls, value: datetime | None) -> datetime | None:
+        return ensure_utc(value) if value is not None else None
 
 
 class ServerUpdate(BaseModel):
@@ -169,12 +176,18 @@ class ServerUpdate(BaseModel):
     cycle: ServerCycleLiteral = Field(default=None)
     discount_pct: float | None = None
     note: str | None = None
+    next_charge_at: datetime | None = None
     archived: bool = Field(default=None)
 
     @field_validator("price", "discount_pct")
     @classmethod
     def validate_finite(cls, value: float | None) -> float | None:
         return _check_finite(value)
+
+    @field_validator("next_charge_at")
+    @classmethod
+    def normalize_next_charge_at(cls, value: datetime | None) -> datetime | None:
+        return ensure_utc(value) if value is not None else None
 
 
 class TransactionOut(BaseModel):

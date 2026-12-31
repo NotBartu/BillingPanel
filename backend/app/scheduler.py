@@ -9,6 +9,7 @@ scheduler = AsyncIOScheduler(timezone="UTC")
 SYNC_JOB_ID = "sync-providers"
 ALERT_CHECK_JOB_ID = "alert-check"
 MONTHLY_SUMMARY_JOB_ID = "monthly-summary"
+CHARGE_REMINDERS_JOB_ID = "charge-reminders"
 
 
 def start() -> None:
@@ -31,6 +32,20 @@ def start() -> None:
                     timezone="UTC",
                 ),
                 id=ALERT_CHECK_JOB_ID,
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+        if scheduler.get_job(CHARGE_REMINDERS_JOB_ID) is None:
+            scheduler.add_job(
+                "app.services.alerts:run_charge_reminder_job",
+                trigger=CronTrigger(
+                    day_of_week="*",
+                    hour=settings.ALERT_CHECK_HOUR,
+                    minute=10,
+                    timezone="UTC",
+                ),
+                id=CHARGE_REMINDERS_JOB_ID,
                 max_instances=1,
                 coalesce=True,
                 replace_existing=True,
