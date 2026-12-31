@@ -1,7 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +10,7 @@ from app.db import get_session
 from app.models import Server, Transaction, TransactionKind
 from app.routers.accounts import list_account_dtos
 from app.routers.transactions import list_transaction_dtos
-from app.schemas import DashboardOut, ForecastOut
+from app.schemas import DailyOut, DailyPointOut, DashboardOut, ForecastOut
 from app.services.currency import convert_to_rub
 from app.services.forecast import compute_forecast
 
@@ -79,3 +79,62 @@ async def get_dashboard(session: AsyncSession = Depends(get_session)) -> Dashboa
         accounts=accounts,
         recent_transactions=recent_transactions,
     )
+
+
+@router.get("/daily", response_model=DailyOut)
+async def get_dashboard_daily(
+    days: int = Query(default=30),
+    session: AsyncSession = Depends(get_session),
+) -> DailyOut:
+    days = max(7, min(90, days))
+    today = datetime.now(timezone.utc).date()
+    start_date = today - timedelta(days=days - 1)
+    start_dt = datetime(
+        start_date.year, start_date.month, start_date.day, tzinfo=timezone.utc
+    )
+    end_dt = datetime(today.year, today.month, today.day, tzinfo=timezone.utc) + timedelta(
+        days=1
+    )
+
+    day_expr = func.date(Transaction.happened_at)
+    rows = (
+        await session.execute(
+            select(
+                day_expr,
+                Transaction.kind,
+                Transaction.currency,
+                func.sum(Transaction.amount),
+            )
+            .where(
+                and_(
+                    Transaction.happened_at >= start_dt,
+                    Transaction.happened_at < end_dt,
+                )
+            )
+            .group_by(day_expr, Transaction.kind, Transaction.currency)
+        )
+    ).all()
+
+    totals: dict[str, dict[str, Decimal]] = {}
+    for day_value, kind, currency, total in rows:
+        day_key = str(day_value)[:10]
+        converted = await convert_to_rub(session, Decimal(total), currency)
+        bucket = totals.setdefault(day_key, {"charges": Decimal("0"), "topups": Decimal("0")})
+        if kind == TransactionKind.topup:
+            bucket["topups"] += converted
+        elif kind == TransactionKind.charge:
+            bucket["charges"] += converted
+
+    points: list[DailyPointOut] = []
+    for offset in range(days):
+        current = start_date + timedelta(days=offset)
+        key = current.isoformat()
+        bucket = totals.get(key, {"charges": Decimal("0"), "topups": Decimal("0")})
+        points.append(
+            DailyPointOut(
+                date=key,
+                charges=float(bucket["charges"]),
+                topups=float(bucket["topups"]),
+            )
+        )
+    return DailyOut(days=points)

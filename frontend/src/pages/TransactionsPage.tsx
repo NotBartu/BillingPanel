@@ -131,7 +131,7 @@ export default function TransactionsPage() {
         </button>
       </div>
 
-      <div className="filters-panel">
+      <div className="card filters-panel">
         <div className="form-field">
           <label htmlFor="tx-filter-account">Аккаунт</label>
           <select
@@ -211,7 +211,7 @@ export default function TransactionsPage() {
         </div>
 
         <div className="filter-actions">
-          <button type="button" className="btn" onClick={resetFilters} disabled={!hasFilters}>
+          <button type="button" className="btn btn-ghost" onClick={resetFilters} disabled={!hasFilters}>
             Сбросить
           </button>
         </div>
@@ -255,7 +255,7 @@ export default function TransactionsPage() {
                     {tx.server_name ? tx.server_name : <span className="muted">—</span>}
                   </td>
                   <td>
-                    <span className={`badge badge-${tx.kind}`}>{kindLabel(tx.kind)}</span>
+                    <span className={`badge ${tx.kind === 'topup' ? 'badge-green' : 'badge-red'}`}>{kindLabel(tx.kind)}</span>
                   </td>
                   <td
                     className={`align-right strong nowrap ${
@@ -266,7 +266,7 @@ export default function TransactionsPage() {
                     {fmtMoney(Math.abs(tx.amount), tx.currency)}
                   </td>
                   <td>
-                    <span className={`badge badge-source badge-source-${tx.source}`}>
+                    <span className={`badge ${tx.source === 'api' ? 'badge-blue' : tx.source === 'email' ? 'badge-amber' : 'badge-gray'}`}>
                       {sourceLabel(tx.source)}
                     </span>
                   </td>
@@ -589,7 +589,7 @@ function TransactionModal({
         </div>
 
         <div className="form-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={saving}>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={saving}>
             Отмена
           </button>
           <button type="submit" className="btn btn-primary" disabled={saving}>

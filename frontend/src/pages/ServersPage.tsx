@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { del, errorMessage, get, patch, post } from '../api';
-import { chargeHint, cycleLabel, fmtDate, fmtMoney } from '../format';
+import { chargeHint, chargeToneClass, cycleLabel, fmtDate, fmtMoney } from '../format';
 import { Modal } from '../Modal';
 import type { Account, Server, ServerCreate, ServerPatch } from '../types';
 
 const cycleOptions = ['balance', 'monthly', 'quarterly', 'semiannual', 'annual', 'once'];
+const currencyOptions = ['RUB', 'USD', 'EUR'];
 
 export default function ServersPage() {
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -15,6 +16,7 @@ export default function ServersPage() {
   const [accountFilter, setAccountFilter] = useState('');
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Server | null>(null);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -46,6 +48,7 @@ export default function ServersPage() {
   }, [accountFilter, version]);
 
   const accountNames = new Map(accounts.map((account) => [account.id, account.name]));
+  const accountProviders = new Map(accounts.map((account) => [account.id, account.provider_name]));
 
   const handleDelete = async (server: Server) => {
     if (!window.confirm(`Удалить сервер «${server.name}»?`)) {
@@ -56,6 +59,22 @@ export default function ServersPage() {
       setVersion((value) => value + 1);
     } catch (err) {
       window.alert(errorMessage(err));
+    }
+  };
+
+  const handleCopyIp = (server: Server) => {
+    if (!server.ip) {
+      return;
+    }
+    const clipboard = navigator.clipboard;
+    if (clipboard?.writeText) {
+      clipboard
+        .writeText(server.ip)
+        .then(() => {
+          setCopiedId(server.id);
+          window.setTimeout(() => setCopiedId((value) => (value === server.id ? null : value)), 1200);
+        })
+        .catch(() => undefined);
     }
   };
 
@@ -80,7 +99,7 @@ export default function ServersPage() {
         </button>
       </div>
 
-      <div className="toolbar">
+      <div className="card toolbar-card">
         <label className="filter-inline" htmlFor="server-account-filter">
           <span>Аккаунт:</span>
           <select
@@ -103,114 +122,135 @@ export default function ServersPage() {
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="table-wrap">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Аккаунт</th>
-              <th>Сервер</th>
-              <th>Тариф</th>
-              <th className="align-right">Расход 30 дн.</th>
-              <th>Списание</th>
-              <th>IP</th>
-              <th className="align-right">Цена</th>
-              <th className="align-right">Скидка</th>
-              <th className="align-right">Действия</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading && servers.length === 0 ? (
-              <tr>
-                <td colSpan={9} className="empty-cell">
-                  Загрузка…
-                </td>
-              </tr>
-            ) : servers.length === 0 ? (
-              <tr>
-                <td colSpan={9} className="empty-cell">
-                  Серверов пока нет
-                </td>
-              </tr>
-            ) : (
-              servers.map((server) => (
-                <tr key={server.id}>
-                  <td>{accountNames.get(server.account_id) ?? `Аккаунт #${server.account_id}`}</td>
-                  <td>
-                    <div className="name-cell">
-                      <span className="strong">{server.name}</span>
-                      {server.archived && <span className="badge badge-archived">архив</span>}
-                    </div>
-                    {server.note && <div className="cell-sub note-text">{server.note}</div>}
-                  </td>
-                  <td>{server.plan}</td>
-                  <td className="align-right nowrap">
-                    {server.spend_30d === null || server.spend_30d === undefined ? (
-                      <span className="muted">—</span>
-                    ) : (
-                      fmtMoney(server.spend_30d, server.currency)
-                    )}
-                  </td>
-                  <td className="nowrap">
-                    {server.next_charge_at ? (
-                      <>
-                        <div>{fmtDate(server.next_charge_at)}</div>
-                        <div className="cell-sub charge-hint">
-                          {chargeHint(server.next_charge_at)}
-                        </div>
-                      </>
-                    ) : (
-                      <span className="muted">—</span>
-                    )}
-                  </td>
-                  <td className="nowrap">
-                    {server.ip ? server.ip : <span className="muted">—</span>}
-                  </td>
-                  <td className="align-right">
-                    {server.price === null ? (
-                      <span className="muted">—</span>
-                    ) : (
-                      <>
-                        <div className="strong nowrap">
-                          {fmtMoney(server.price, server.currency)}
-                        </div>
-                        <div className="cell-sub">{cycleLabel(server.cycle)}</div>
-                      </>
-                    )}
-                  </td>
-                  <td className="align-right nowrap">
-                    {server.discount_pct === null ? (
-                      <span className="muted">—</span>
-                    ) : (
-                      `${server.discount_pct}%`
-                    )}
-                  </td>
-                  <td>
-                    <div className="action-group">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          setCreating(false);
-                          setEditing(server);
-                        }}
-                      >
-                        Изменить
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        onClick={() => void handleDelete(server)}
-                      >
-                        Удалить
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+      {loading && servers.length === 0 ? (
+        <div className="card empty-state">
+          <div className="spinner" aria-label="Загрузка" />
+        </div>
+      ) : servers.length === 0 ? (
+        <div className="card empty-state">
+          <div className="empty-title">Серверов пока нет</div>
+          <div className="empty-hint">
+            Добавьте сервер на этой странице, чтобы отслеживать списания и тарифы
+          </div>
+        </div>
+      ) : (
+        <div className="card-grid">
+          {servers.map((server) => {
+            const tone = server.next_charge_at ? chargeToneClass(server.next_charge_at) : 'tone-muted';
+            return (
+              <div
+                key={server.id}
+                className={`card server-card${server.archived ? ' is-archived' : ''}`}
+              >
+                <div className="server-card-head">
+                  <div className="server-card-title">
+                    <span className="server-name">{server.name}</span>
+                    {server.archived && <span className="badge badge-gray">архив</span>}
+                  </div>
+                  <span className="badge badge-blue">
+                    {accountProviders.get(server.account_id) ?? 'аккаунт'} ·{' '}
+                    {accountNames.get(server.account_id) ?? `#${server.account_id}`}
+                  </span>
+                </div>
+
+                <dl className="server-rows">
+                  <div className="server-row">
+                    <dt>IP</dt>
+                    <dd>
+                      {server.ip ? (
+                        <button
+                          type="button"
+                          className="copy-ip"
+                          onClick={() => handleCopyIp(server)}
+                          title="Скопировать IP"
+                        >
+                          <span className="mono">{server.ip}</span>
+                          <span className="copy-hint">
+                            {copiedId === server.id ? 'скопировано' : 'копировать'}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </dd>
+                  </div>
+                  <div className="server-row">
+                    <dt>Тариф</dt>
+                    <dd>{server.plan}</dd>
+                  </div>
+                  <div className="server-row">
+                    <dt>Цена</dt>
+                    <dd>
+                      {server.price === null ? (
+                        <span className="muted">—</span>
+                      ) : (
+                        <>
+                          <span className="strong nowrap">
+                            {fmtMoney(server.price, server.currency)}
+                          </span>
+                          <span className="cell-sub-inline">{cycleLabel(server.cycle)}</span>
+                        </>
+                      )}
+                      {server.discount_pct !== null && (
+                        <span className="badge badge-amber discount-badge">
+                          −{server.discount_pct}%
+                        </span>
+                      )}
+                    </dd>
+                  </div>
+                  <div className="server-row">
+                    <dt>Расход 30 дн.</dt>
+                    <dd>
+                      {server.spend_30d === null || server.spend_30d === undefined ? (
+                        <span className="muted">—</span>
+                      ) : (
+                        fmtMoney(server.spend_30d, server.currency)
+                      )}
+                    </dd>
+                  </div>
+                  <div className="server-row">
+                    <dt>Списание</dt>
+                    <dd>
+                      {server.next_charge_at ? (
+                        <>
+                          <span>{fmtDate(server.next_charge_at)}</span>
+                          <span className={`cell-sub-inline ${tone}`}>
+                            {chargeHint(server.next_charge_at)}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </dd>
+                  </div>
+                </dl>
+
+                {server.note && <div className="server-note note-text">{server.note}</div>}
+
+                <div className="card-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setCreating(false);
+                      setEditing(server);
+                    }}
+                  >
+                    Изменить
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm btn-danger-ghost"
+                    onClick={() => void handleDelete(server)}
+                  >
+                    Удалить
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {(creating || editing) && (
         <ServerModal
@@ -384,6 +424,9 @@ function ServerModal({ accounts, server, defaultAccountId, onClose, onSaved }: S
   };
 
   const cycleList = cycleOptions.includes(cycle) ? cycleOptions : [...cycleOptions, cycle];
+  const currencyList = currencyOptions.includes(currency)
+    ? currencyOptions
+    : [...currencyOptions, currency];
 
   return (
     <Modal title={isEdit ? 'Редактировать сервер' : 'Добавить сервер'} onClose={onClose}>
@@ -456,14 +499,18 @@ function ServerModal({ accounts, server, defaultAccountId, onClose, onSaved }: S
           </div>
           <div className="form-field">
             <label htmlFor="server-currency">Валюта</label>
-            <input
+            <select
               id="server-currency"
-              type="text"
               value={currency}
               onChange={(event) => setCurrency(event.target.value)}
               required
-              placeholder="RUB"
-            />
+            >
+              {currencyList.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -528,7 +575,7 @@ function ServerModal({ accounts, server, defaultAccountId, onClose, onSaved }: S
         )}
 
         <div className="form-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={saving}>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={saving}>
             Отмена
           </button>
           <button type="submit" className="btn btn-primary" disabled={saving}>

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { del, errorMessage, get, patch, post } from '../api';
 import {
   fmtDate,
@@ -160,190 +160,178 @@ export default function AccountsPage() {
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="table-wrap">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Провайдер</th>
-              <th>Название</th>
-              <th>Заметка</th>
-              <th className="align-right">Последний баланс</th>
-              <th className="align-right">Действия</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading && accounts.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="empty-cell">
-                  Загрузка…
-                </td>
-              </tr>
-            ) : accounts.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="empty-cell">
-                  Аккаунтов пока нет
-                </td>
-              </tr>
-            ) : (
-              accounts.map((account) => (
-                <Fragment key={account.id}>
-                  <tr>
-                    <td>
-                      <div>{account.provider_name}</div>
-                      <div className="cell-sub">{account.provider_slug}</div>
-                    </td>
-                    <td>
-                      <div className="name-cell">
-                        <span className="strong">{account.name}</span>
-                        {account.archived && <span className="badge badge-archived">архив</span>}
+      {loading && accounts.length === 0 ? (
+        <div className="card empty-state">
+          <div className="spinner" aria-label="Загрузка" />
+        </div>
+      ) : accounts.length === 0 ? (
+        <div className="card empty-state">
+          <div className="empty-title">Аккаунтов пока нет</div>
+          <div className="empty-hint">
+            Пока пусто — добавьте аккаунт кнопкой «Добавить аккаунт» выше
+          </div>
+        </div>
+      ) : (
+        <div className="card-grid">
+          {accounts.map((account) => {
+            const isExpanded = expandedId === account.id;
+            const thresholdParts: string[] = [];
+            if (account.alert_balance_rub !== null && account.alert_balance_rub !== undefined) {
+              thresholdParts.push(`${account.alert_balance_rub} ₽`);
+            }
+            if (account.alert_days_left !== null && account.alert_days_left !== undefined) {
+              thresholdParts.push(`${account.alert_days_left} дн.`);
+            }
+            return (
+              <div
+                key={account.id}
+                className={`card account-card${account.archived ? ' is-archived' : ''}`}
+              >
+                <div className="account-card-head">
+                  <span className="badge badge-blue">{account.provider_name}</span>
+                  <span className="badge badge-gray">{account.currency}</span>
+                  {account.archived && <span className="badge badge-gray">архив</span>}
+                </div>
+
+                <div className="account-card-name">{account.name}</div>
+                {account.note && <div className="account-note note-text">{account.note}</div>}
+
+                <div className="account-card-balance">
+                  {account.last_balance === null
+                    ? '—'
+                    : fmtMoney(account.last_balance, account.currency)}
+                </div>
+                <div className="account-card-meta">
+                  {account.last_balance_at
+                    ? `обновлено ${fmtRelativeDay(account.last_balance_at)}`
+                    : 'баланс ещё не снят'}
+                </div>
+
+                <div className="account-info-list">
+                  <div className="account-info-row">
+                    <span className="account-info-label">Пороги</span>
+                    <span className="account-info-value">
+                      {thresholdParts.length > 0
+                        ? `порог: ${thresholdParts.join(' / ')}`
+                        : 'пороги по умолчанию'}
+                    </span>
+                  </div>
+                  <div className="account-info-row">
+                    <span className="account-info-label">Синхр.</span>
+                    <span className="account-info-value">
+                      {account.last_sync_at
+                        ? `Синхр.: ${fmtDate(account.last_sync_at)}`
+                        : 'не синхронизировался'}
+                    </span>
+                  </div>
+                </div>
+
+                {account.last_sync_error && (
+                  <div className="sync-error-line" title={account.last_sync_error}>
+                    {account.last_sync_error}
+                  </div>
+                )}
+                {syncErrors[account.id] && (
+                  <div
+                    className="sync-message sync-error"
+                    title={syncErrors[account.id] ?? undefined}
+                  >
+                    {syncErrors[account.id]}
+                  </div>
+                )}
+                {syncMessages[account.id] && (
+                  <div className="sync-message sync-success">{syncMessages[account.id]}</div>
+                )}
+
+                <div className="card-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void handleSync(account)}
+                    disabled={syncing[account.id]}
+                  >
+                    {syncing[account.id] ? 'Синхронизация…' : 'Синхронизировать'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setSnapshotAccount(account)}
+                  >
+                    Снимок баланса
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-ghost btn-sm${isExpanded ? ' btn-active' : ''}`}
+                    onClick={() => toggleHistory(account.id)}
+                  >
+                    {isExpanded ? 'Скрыть историю' : 'История'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setCreating(false);
+                      setEditing(account);
+                    }}
+                  >
+                    Изменить
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm btn-danger-ghost"
+                    onClick={() => void handleDelete(account)}
+                  >
+                    Удалить
+                  </button>
+                </div>
+
+                {isExpanded && (
+                  <div className="history-panel">
+                    <div className="history-head">
+                      <span className="strong">История баланса</span>
+                      <span className="muted">последние 100 снимков</span>
+                    </div>
+                    {snapshotsLoading[account.id] ? (
+                      <div className="muted">Загрузка…</div>
+                    ) : snapshotErrors[account.id] ? (
+                      <div className="alert alert-error">{snapshotErrors[account.id]}</div>
+                    ) : (snapshots[account.id]?.length ?? 0) === 0 ? (
+                      <div className="muted">Снимков пока нет</div>
+                    ) : (
+                      <div className="mini-table-wrap">
+                        <table className="mini-table">
+                          <thead>
+                            <tr>
+                              <th>Дата</th>
+                              <th className="align-right">Значение</th>
+                              <th>Источник</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(snapshots[account.id] ?? []).map((snapshot) => (
+                              <tr key={snapshot.id}>
+                                <td>{fmtDate(snapshot.taken_at)}</td>
+                                <td className="align-right strong">
+                                  {fmtMoney(snapshot.value, snapshot.currency)}
+                                </td>
+                                <td>
+                                  <span className="badge badge-gray">
+                                    {sourceLabel(snapshot.source)}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
                       </div>
-                    </td>
-                    <td>
-                      {account.note ? (
-                        <span className="note-text">{account.note}</span>
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                    <td className="align-right">
-                      {account.last_balance === null ? (
-                        <span className="muted">—</span>
-                      ) : (
-                        <>
-                          <div className="strong">
-                            {fmtMoney(account.last_balance, account.currency)}
-                          </div>
-                          {account.last_balance_at && (
-                            <div
-                              className="cell-sub"
-                              title={fmtDate(account.last_balance_at)}
-                            >
-                              {fmtRelativeDay(account.last_balance_at)}
-                            </div>
-                          )}
-                        </>
-                      )}
-                      {account.last_sync_at && (
-                        <div className="cell-sub" title={fmtDate(account.last_sync_at)}>
-                          Синхр.: {fmtDate(account.last_sync_at)}
-                        </div>
-                      )}
-                      {account.last_sync_error && (
-                        <div
-                          className="cell-sub sync-error"
-                          title={account.last_sync_error}
-                        >
-                          {account.last_sync_error}
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      <div className="action-group">
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => setSnapshotAccount(account)}
-                        >
-                          Баланс
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => void handleSync(account)}
-                          disabled={syncing[account.id]}
-                        >
-                          {syncing[account.id] ? '…' : 'Синхронизировать'}
-                        </button>
-                        <button
-                          type="button"
-                          className={`btn btn-sm${expandedId === account.id ? ' btn-active' : ''}`}
-                          onClick={() => toggleHistory(account.id)}
-                        >
-                          {expandedId === account.id ? 'Скрыть' : 'История'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => {
-                            setCreating(false);
-                            setEditing(account);
-                          }}
-                        >
-                          Изменить
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          onClick={() => void handleDelete(account)}
-                        >
-                          Удалить
-                        </button>
-                      </div>
-                      {syncErrors[account.id] && (
-                        <div
-                          className="sync-message sync-error"
-                          title={syncErrors[account.id] ?? undefined}
-                        >
-                          {syncErrors[account.id]}
-                        </div>
-                      )}
-                      {syncMessages[account.id] && (
-                        <div className="sync-message sync-success">
-                          {syncMessages[account.id]}
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                  {expandedId === account.id && (
-                    <tr className="history-row">
-                      <td colSpan={5}>
-                        <div className="history-panel">
-                          <div className="history-head">
-                            <span className="strong">История баланса — {account.name}</span>
-                            <span className="muted">последние 100 снимков</span>
-                          </div>
-                          {snapshotsLoading[account.id] ? (
-                            <div className="muted">Загрузка…</div>
-                          ) : snapshotErrors[account.id] ? (
-                            <div className="alert alert-error">{snapshotErrors[account.id]}</div>
-                          ) : (snapshots[account.id]?.length ?? 0) === 0 ? (
-                            <div className="muted">Снимков пока нет</div>
-                          ) : (
-                            <table className="mini-table">
-                              <thead>
-                                <tr>
-                                  <th>Дата</th>
-                                  <th className="align-right">Значение</th>
-                                  <th>Источник</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {(snapshots[account.id] ?? []).map((snapshot) => (
-                                  <tr key={snapshot.id}>
-                                    <td>{fmtDate(snapshot.taken_at)}</td>
-                                    <td className="align-right strong">
-                                      {fmtMoney(snapshot.value, snapshot.currency)}
-                                    </td>
-                                    <td>
-                                      <span className="badge badge-source">
-                                        {sourceLabel(snapshot.source)}
-                                      </span>
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {(creating || editing) && (
         <AccountModal
@@ -512,7 +500,7 @@ function AccountModal({ providers, account, onClose, onSaved }: AccountModalProp
         </div>
 
         {isEdit && (
-          <>
+          <div className="form-row">
             <div className="form-field">
               <label htmlFor="account-alert-balance">Порог баланса</label>
               <input
@@ -538,7 +526,7 @@ function AccountModal({ providers, account, onClose, onSaved }: AccountModalProp
                 placeholder="по умолчанию"
               />
             </div>
-          </>
+          </div>
         )}
 
         <div className="form-field">
@@ -569,7 +557,7 @@ function AccountModal({ providers, account, onClose, onSaved }: AccountModalProp
         )}
 
         <div className="form-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={saving}>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={saving}>
             Отмена
           </button>
           <button type="submit" className="btn btn-primary" disabled={saving}>
@@ -662,7 +650,7 @@ function SnapshotModal({ account, onClose, onSaved }: SnapshotModalProps) {
         </div>
 
         <div className="form-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={saving}>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={saving}>
             Отмена
           </button>
           <button type="submit" className="btn btn-primary" disabled={saving}>

@@ -109,6 +109,92 @@ export function endOfDayIso(date: string): string | null {
   return Number.isNaN(value.getTime()) ? null : value.toISOString();
 }
 
+const monthNames = [
+  'январь',
+  'февраль',
+  'март',
+  'апрель',
+  'май',
+  'июнь',
+  'июль',
+  'август',
+  'сентябрь',
+  'октябрь',
+  'ноябрь',
+  'декабрь',
+];
+
+export function fmtMonthLabel(label: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(label);
+  if (!match) {
+    return label;
+  }
+  const year = Number(match[1]);
+  const monthIndex = Number(match[2]) - 1;
+  if (monthIndex < 0 || monthIndex > 11) {
+    return label;
+  }
+  return `${monthNames[monthIndex]} ${year}`;
+}
+
+export function fmtShortDate(iso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (match) {
+    return `${match[3]}.${match[2]}`;
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return '—';
+  }
+  return `${String(date.getDate()).padStart(2, '0')}.${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function daysUntil(iso: string): number | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const target = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  return Math.round((target.getTime() - today.getTime()) / 86_400_000);
+}
+
+export function chargeToneClass(iso: string): string {
+  const diff = daysUntil(iso);
+  if (diff === null) {
+    return 'tone-muted';
+  }
+  if (diff <= 1) {
+    return 'tone-danger';
+  }
+  if (diff <= 3) {
+    return 'tone-warn';
+  }
+  return 'tone-muted';
+}
+
+export function daysLeftToneClass(daysLeft: number): string {
+  if (daysLeft <= 3) {
+    return 'tone-danger';
+  }
+  if (daysLeft <= 7) {
+    return 'tone-warn';
+  }
+  return 'tone-success';
+}
+
+export function fmtCompactMoney(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) {
+    return `${(value / 1_000_000).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} млн`;
+  }
+  if (abs >= 10_000) {
+    return `${Math.round(value / 1000).toLocaleString('ru-RU')} тыс.`;
+  }
+  return Math.round(value).toLocaleString('ru-RU');
+}
+
 export function cycleLabel(cycle: string): string {
   switch (cycle) {
     case 'balance':

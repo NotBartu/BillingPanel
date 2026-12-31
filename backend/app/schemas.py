@@ -261,3 +261,13 @@ class DashboardOut(BaseModel):
     servers_count: int
     accounts: list[AccountOut]
     recent_transactions: list[TransactionOut]
+
+
+class DailyPointOut(BaseModel):
+    date: str
+    charges: float
+    topups: float
+
+
+class DailyOut(BaseModel):
+    days: list[DailyPointOut]

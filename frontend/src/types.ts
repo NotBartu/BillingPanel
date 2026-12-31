@@ -102,6 +102,16 @@ export interface Dashboard {
   recent_transactions: Transaction[];
 }
 
+export interface DailyPoint {
+  date: string;
+  charges: number;
+  topups: number;
+}
+
+export interface DailyResponse {
+  days: DailyPoint[];
+}
+
 export interface AccountCreate {
   provider_id: number;
   name: string;
