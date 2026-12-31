@@ -41,7 +41,7 @@ services:
       ALERT_DAYS_LEFT: ${ALERT_DAYS_LEFT:-3}
       ALERT_CHECK_HOUR: ${ALERT_CHECK_HOUR:-9}
     ports:
-      - "127.0.0.1:${APP_PORT:-8000}:8000"
+      - "${APP_PORT:-8000}:8000"
 
   bot:
     build:

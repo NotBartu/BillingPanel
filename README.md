@@ -30,7 +30,8 @@ cp .env.example .env          # fill real values
 docker compose up -d --build  # db + app + bot
 ```
 
-The app listens on 127.0.0.1:8000 and serves both the SPA and `/api`.
+The app publishes port 8000 on the Docker host (fronted by the local
+reverse proxy) and serves both the SPA and `/api`.
 
 Dev mode without Docker: run `uvicorn app.main:app --reload` from `backend/`
 with `DATABASE_URL=postgresql+asyncpg://...` and `cd frontend && npm install
