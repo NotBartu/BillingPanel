@@ -11,6 +11,7 @@ from app.models import Server, Transaction, TransactionKind
 from app.routers.accounts import list_account_dtos
 from app.routers.transactions import list_transaction_dtos
 from app.schemas import DashboardOut, ForecastOut
+from app.services.currency import convert_to_rub
 from app.services.forecast import compute_forecast
 
 router = APIRouter(
@@ -31,18 +32,25 @@ async def get_dashboard(session: AsyncSession = Depends(get_session)) -> Dashboa
         Transaction.happened_at < next_month,
     )
 
-    topups = await session.scalar(
-        select(func.coalesce(func.sum(Transaction.amount), Decimal("0"))).where(
-            in_month, Transaction.kind == TransactionKind.topup
+    month_rows = (
+        await session.execute(
+            select(
+                Transaction.kind,
+                Transaction.currency,
+                func.sum(Transaction.amount),
+            )
+            .where(in_month)
+            .group_by(Transaction.kind, Transaction.currency)
         )
-    )
-    charges = await session.scalar(
-        select(func.coalesce(func.sum(Transaction.amount), Decimal("0"))).where(
-            in_month, Transaction.kind == TransactionKind.charge
-        )
-    )
-    topups_value = topups if topups is not None else Decimal("0")
-    charges_value = charges if charges is not None else Decimal("0")
+    ).all()
+    topups_value = Decimal("0")
+    charges_value = Decimal("0")
+    for kind, currency, total in month_rows:
+        converted = await convert_to_rub(session, Decimal(total), currency)
+        if kind == TransactionKind.topup:
+            topups_value += converted
+        elif kind == TransactionKind.charge:
+            charges_value += converted
 
     servers_count = await session.scalar(select(func.count()).select_from(Server))
     accounts = await list_account_dtos(session)
@@ -65,7 +73,7 @@ async def get_dashboard(session: AsyncSession = Depends(get_session)) -> Dashboa
         month_label=f"{now.year:04d}-{now.month:02d}",
         month_topups=float(topups_value),
         month_charges=float(charges_value),
-        month_net=float(topups_value - charges_value),
+        month_net=float(topups_value - charges_value),  # topups_rub - charges_rub
         accounts_count=len(accounts),
         servers_count=servers_count or 0,
         accounts=accounts,

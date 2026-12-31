@@ -65,6 +65,12 @@ def _to_account_out(
         last_balance_at=last_taken_at,
         last_sync_at=account.last_sync_at,
         last_sync_error=account.last_sync_error,
+        alert_balance_rub=float(account.alert_balance_rub)
+        if account.alert_balance_rub is not None
+        else None,
+        alert_days_left=float(account.alert_days_left)
+        if account.alert_days_left is not None
+        else None,
     )
 
 
@@ -164,6 +170,10 @@ async def update_account(
         account.note = payload.note
     if "archived" in fields:
         account.archived = payload.archived
+    if "alert_balance_rub" in fields:
+        account.alert_balance_rub = payload.alert_balance_rub
+    if "alert_days_left" in fields:
+        account.alert_days_left = payload.alert_days_left
     await session.flush()
     dto = await _fetch_account_dto(session, account.id)
     await session.commit()

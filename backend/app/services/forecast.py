@@ -12,6 +12,7 @@ from app.models import (
     TransactionKind,
     utcnow,
 )
+from app.services.currency import convert_to_rub
 
 
 @dataclass
@@ -87,22 +88,33 @@ async def compute_forecast(
     earliest_utc = _ensure_utc(earliest_charge)
     span_days = max(1, (now - earliest_utc).days + 1)
     span_days = min(span_days, max(1, window_days))
-    avg = (charge_sum / Decimal(span_days)).quantize(
+    # avg_ccy is in the account/snapshot currency; avg_rub is always rubles.
+    avg_ccy = (charge_sum / Decimal(span_days)).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    if currency != "RUB":
+        charge_sum_rub = await convert_to_rub(session, charge_sum, currency)
+    else:
+        charge_sum_rub = charge_sum
+    avg_rub = (charge_sum_rub / Decimal(span_days)).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
     )
 
     days_left: Decimal | None = None
     depletion_date: datetime | None = None
-    if avg > 0:
+    if avg_ccy > 0:
         if balance < 0:
             days_left = Decimal("0")
         else:
-            days_left = (balance / avg).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            days_left = (balance / avg_ccy).quantize(
+                Decimal("0.1"), rounding=ROUND_HALF_UP
+            )
         depletion_date = now + timedelta(days=float(days_left))
 
     recommended: Decimal | None = None
-    if avg > 0:
-        raw_topup = avg * Decimal("30") - balance
+    if avg_ccy > 0:
+        # Keep the recommended top-up in the account currency.
+        raw_topup = avg_ccy * Decimal("30") - balance
         recommended = max(
             Decimal("0"),
             raw_topup.quantize(Decimal("0.01"), rounding=ROUND_CEILING),
@@ -110,7 +122,7 @@ async def compute_forecast(
 
     return AccountForecast(
         account_id=account_id,
-        avg_daily_charge=float(avg),
+        avg_daily_charge=float(avg_rub),
         days_left=float(days_left) if days_left is not None else None,
         depletion_date=depletion_date,
         recommended_topup_30d=float(recommended) if recommended is not None else None,

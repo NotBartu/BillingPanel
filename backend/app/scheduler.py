@@ -10,6 +10,7 @@ SYNC_JOB_ID = "sync-providers"
 ALERT_CHECK_JOB_ID = "alert-check"
 MONTHLY_SUMMARY_JOB_ID = "monthly-summary"
 CHARGE_REMINDERS_JOB_ID = "charge-reminders"
+CURRENCY_RATES_JOB_ID = "currency-rates"
 
 
 def start() -> None:
@@ -60,6 +61,15 @@ def start() -> None:
                     timezone="UTC",
                 ),
                 id=MONTHLY_SUMMARY_JOB_ID,
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+        if scheduler.get_job(CURRENCY_RATES_JOB_ID) is None:
+            scheduler.add_job(
+                "app.services.currency:fetch_cbr_rates_job",
+                trigger=CronTrigger(hour=6, minute=0, timezone="UTC"),
+                id=CURRENCY_RATES_JOB_ID,
                 max_instances=1,
                 coalesce=True,
                 replace_existing=True,

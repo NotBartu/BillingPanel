@@ -1,6 +1,7 @@
 import logging
 from dataclasses import asdict, dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import httpx
 from sqlalchemy import select
@@ -21,10 +22,75 @@ from app.models import (
 )
 from app.providers.base import ProviderError, to_utc_aware
 from app.providers.registry import get_adapter
+from app.services.alerts import notify
 
 logger = logging.getLogger(__name__)
 
 EXISTING_IDS_CHUNK_SIZE = 500
+
+
+def _utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+async def _send_sync_failure_alert(
+    session: AsyncSession,
+    account: Account,
+    provider_name: str,
+    streak: int,
+    error: str,
+    now: datetime,
+) -> None:
+    if streak < settings.SYNC_FAIL_ALERT_THRESHOLD:
+        return
+    if account.sync_alert_sent_at is not None:
+        elapsed = now - _utc(account.sync_alert_sent_at)
+        if elapsed < timedelta(hours=settings.SYNC_FAIL_ALERT_COOLDOWN_HOURS):
+            return
+    text = (
+        f"🔴 Синк не работает: {provider_name} · {account.name}\n"
+        f"{error}\n(сбоев подряд: {streak})"
+    )
+    try:
+        if await notify(session, text):
+            account.sync_alert_sent_at = now
+    except Exception as exc:
+        logger.warning(
+            "Failed to send sync failure alert for account %d: %s",
+            account.id,
+            type(exc).__name__,
+        )
+
+
+async def _send_sync_recovery_notice(
+    session: AsyncSession, account: Account, provider_name: str
+) -> None:
+    text = f"✅ Синк {provider_name} · {account.name} восстановлен"
+    try:
+        await notify(session, text)
+    except Exception as exc:
+        logger.warning(
+            "Failed to send sync recovery notice for account %d: %s",
+            account.id,
+            type(exc).__name__,
+        )
+
+
+def _format_topup_notification(
+    provider_name: str, account: Account, topups: list[Transaction]
+) -> str:
+    total = sum((Decimal(tx.amount) for tx in topups), Decimal("0"))
+    lines = [
+        f"➕ {provider_name} · {account.name}: зачислено {total:.2f} {account.currency}"
+    ]
+    for tx in topups[:5]:
+        note = tx.note or "пополнение"
+        lines.append(f"  +{Decimal(tx.amount):.2f} {tx.currency} ({note})")
+    if len(topups) > 5:
+        lines.append(f"… ещё {len(topups) - 5}")
+    return "\n".join(lines)
 
 
 @dataclass
@@ -82,12 +148,18 @@ async def _existing_external_ids(
 
 async def sync_account(session: AsyncSession, account: Account) -> SyncResult:
     result = SyncResult(account_id=account.id)
-    provider_slug = await session.scalar(
-        select(Provider.slug).where(Provider.id == account.provider_id)
-    )
-    if provider_slug is None:
+    was_failing = account.sync_fail_streak
+    provider_row = (
+        await session.execute(
+            select(Provider.slug, Provider.name).where(
+                Provider.id == account.provider_id
+            )
+        )
+    ).first()
+    if provider_row is None:
         result.error = "Provider not found"
         return result
+    provider_slug, provider_name = provider_row
 
     try:
         adapter = get_adapter(provider_slug)
@@ -96,6 +168,11 @@ async def sync_account(session: AsyncSession, account: Account) -> SyncResult:
         result.error = str(exc)
         account.last_sync_at = now
         account.last_sync_error = result.error
+        streak = was_failing + 1
+        account.sync_fail_streak = streak
+        await _send_sync_failure_alert(
+            session, account, provider_name, streak, result.error, now
+        )
         await session.commit()
         return result
 
@@ -105,6 +182,7 @@ async def sync_account(session: AsyncSession, account: Account) -> SyncResult:
 
     now = utcnow()
     errors: list[str] = []
+    new_topups: list[Transaction] = []
 
     try:
         balance = await adapter.fetch_balance()
@@ -209,6 +287,9 @@ async def sync_account(session: AsyncSession, account: Account) -> SyncResult:
         if new_transactions:
             session.add_all(new_transactions)
             result.transactions_added = len(new_transactions)
+            new_topups = [
+                tx for tx in new_transactions if tx.kind == TransactionKind.topup
+            ]
     except Exception as exc:
         errors.append(_safe_error(exc))
 
@@ -216,14 +297,40 @@ async def sync_account(session: AsyncSession, account: Account) -> SyncResult:
     result.error = "; ".join(unique_errors) if unique_errors else None
     account.last_sync_at = now
     account.last_sync_error = result.error
+    if result.error is None:
+        streak = 0
+    else:
+        streak = was_failing + 1
+    account.sync_fail_streak = streak
+    if result.error is not None:
+        await _send_sync_failure_alert(
+            session, account, provider_name, streak, result.error, now
+        )
+    elif was_failing >= settings.SYNC_FAIL_ALERT_THRESHOLD:
+        await _send_sync_recovery_notice(session, account, provider_name)
+    committed = False
     try:
         await session.commit()
+        committed = True
     except Exception as exc:
         await session.rollback()
         result.balance = None
         result.snapshots_added = 0
         result.transactions_added = 0
         result.error = f"Database error: {_safe_error(exc)}"
+        new_topups = []
+    if committed and settings.NOTIFY_TOPUPS and new_topups:
+        try:
+            await notify(
+                session,
+                _format_topup_notification(provider_name, account, new_topups),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to send top-up notification for account %d: %s",
+                account.id,
+                type(exc).__name__,
+            )
     return result
 
 

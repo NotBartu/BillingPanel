@@ -1,9 +1,10 @@
 import enum
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Enum as SAEnum,
     ForeignKey,
@@ -106,6 +107,18 @@ class Account(Base):
     last_sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_alert_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    sync_fail_streak: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    sync_alert_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    alert_balance_rub: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2), nullable=True
+    )
+    alert_days_left: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True
     )
 
     provider: Mapped[Provider] = relationship(back_populates="accounts")
@@ -237,3 +250,15 @@ class BalanceSnapshot(Base):
     )
 
     account: Mapped[Account] = relationship(back_populates="snapshots")
+
+
+class CurrencyRate(Base):
+    __tablename__ = "currency_rates"
+    __table_args__ = (
+        UniqueConstraint("date", "code", name="uq_currency_rates_date_code"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code: Mapped[str] = mapped_column(String(8), nullable=False)
+    rate_to_rub: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
+    date: Mapped[date] = mapped_column(Date, nullable=False)

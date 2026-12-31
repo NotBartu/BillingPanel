@@ -10,6 +10,7 @@ from sqlalchemy import and_, func, select
 
 from app.config import settings
 from app.models import Account, Provider, Server, Transaction, TransactionKind
+from app.services.currency import convert_to_rub
 from app.services.forecast import compute_forecast
 
 logging.basicConfig(
@@ -134,18 +135,25 @@ async def cmd_status(message: Message) -> None:
             servers_count = await session.scalar(
                 select(func.count()).select_from(Server)
             )
-            topups = await session.scalar(
-                select(func.coalesce(func.sum(Transaction.amount), Decimal("0"))).where(
-                    in_month, Transaction.kind == TransactionKind.topup
+            month_rows = (
+                await session.execute(
+                    select(
+                        Transaction.kind,
+                        Transaction.currency,
+                        func.sum(Transaction.amount),
+                    )
+                    .where(in_month)
+                    .group_by(Transaction.kind, Transaction.currency)
                 )
-            )
-            charges = await session.scalar(
-                select(func.coalesce(func.sum(Transaction.amount), Decimal("0"))).where(
-                    in_month, Transaction.kind == TransactionKind.charge
-                )
-            )
-        topups_value = topups if topups is not None else Decimal("0")
-        charges_value = charges if charges is not None else Decimal("0")
+            ).all()
+            topups_value = Decimal("0")
+            charges_value = Decimal("0")
+            for kind, currency, total in month_rows:
+                converted = await convert_to_rub(session, Decimal(total), currency)
+                if kind == TransactionKind.topup:
+                    topups_value += converted
+                elif kind == TransactionKind.charge:
+                    charges_value += converted
         await message.answer(
             f"Аккаунтов: {accounts_count or 0}, серверов: {servers_count or 0}\n"
             f"За текущий месяц списано {float(charges_value):.2f} ₽ / "

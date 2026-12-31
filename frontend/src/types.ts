@@ -33,6 +33,8 @@ export interface Account {
   last_balance_at: string | null;
   last_sync_at: string | null;
   last_sync_error: string | null;
+  alert_balance_rub: number | null;
+  alert_days_left: number | null;
   forecast: Forecast | null;
 }
 
@@ -67,6 +69,7 @@ export interface Server {
   next_charge_at: string | null;
   archived: boolean;
   created_at: string;
+  spend_30d: number | null;
 }
 
 export type TransactionKind = 'topup' | 'charge';
@@ -110,6 +113,8 @@ export interface AccountPatch {
   name?: string;
   note?: string;
   archived?: boolean;
+  alert_balance_rub?: number | null;
+  alert_days_left?: number | null;
 }
 
 export interface SnapshotCreate {

@@ -1,10 +1,20 @@
+from datetime import timedelta
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_user
 from app.db import get_session
-from app.models import Account, Server, ServerCycle, Transaction
+from app.models import (
+    Account,
+    Server,
+    ServerCycle,
+    Transaction,
+    TransactionKind,
+    utcnow,
+)
 from app.schemas import ServerCreate, ServerOut, ServerUpdate
 
 router = APIRouter(
@@ -12,7 +22,7 @@ router = APIRouter(
 )
 
 
-def _to_server_out(server: Server) -> ServerOut:
+def _to_server_out(server: Server, spend_30d: Decimal | None = None) -> ServerOut:
     return ServerOut(
         id=server.id,
         account_id=server.account_id,
@@ -29,7 +39,35 @@ def _to_server_out(server: Server) -> ServerOut:
         next_charge_at=server.next_charge_at,
         archived=server.archived,
         created_at=server.created_at,
+        spend_30d=float(spend_30d) if spend_30d is not None else None,
     )
+
+
+async def _spend_map(
+    session: AsyncSession, server_ids: list[int]
+) -> dict[int, Decimal]:
+    if not server_ids:
+        return {}
+    since = utcnow() - timedelta(days=30)
+    rows = (
+        await session.execute(
+            select(
+                Transaction.server_id,
+                func.sum(Transaction.amount),
+            )
+            .where(
+                Transaction.kind == TransactionKind.charge,
+                Transaction.happened_at >= since,
+                Transaction.server_id.in_(server_ids),
+            )
+            .group_by(Transaction.server_id)
+        )
+    ).all()
+    return {
+        server_id: Decimal(total)
+        for server_id, total in rows
+        if server_id is not None and total is not None
+    }
 
 
 async def _get_server_or_404(session: AsyncSession, server_id: int) -> Server:
@@ -50,7 +88,10 @@ async def list_servers(
     if account_id is not None:
         stmt = stmt.where(Server.account_id == account_id)
     servers = (await session.execute(stmt)).scalars().all()
-    return [_to_server_out(server) for server in servers]
+    spend_by_server = await _spend_map(session, [server.id for server in servers])
+    return [
+        _to_server_out(server, spend_by_server.get(server.id)) for server in servers
+    ]
 
 
 @router.post("", response_model=ServerOut, status_code=status.HTTP_201_CREATED)
@@ -77,7 +118,8 @@ async def create_server(
     )
     session.add(server)
     await session.flush()
-    dto = _to_server_out(server)
+    spend_by_server = await _spend_map(session, [server.id])
+    dto = _to_server_out(server, spend_by_server.get(server.id))
     await session.commit()
     return dto
 
@@ -111,7 +153,8 @@ async def update_server(
     if "archived" in fields:
         server.archived = payload.archived
     await session.flush()
-    dto = _to_server_out(server)
+    spend_by_server = await _spend_map(session, [server.id])
+    dto = _to_server_out(server, spend_by_server.get(server.id))
     await session.commit()
     return dto
 

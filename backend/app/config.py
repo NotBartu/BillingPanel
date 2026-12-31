@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     ALERT_DAYS_LEFT: float = 3.0
     ALERT_CHECK_HOUR: int = 9
     CHARGE_REMIND_DAYS: int = 3
+    SYNC_FAIL_ALERT_THRESHOLD: int = 2
+    SYNC_FAIL_ALERT_COOLDOWN_HOURS: int = 24
+    LOGIN_MAX_FAILURES: int = 5
+    LOGIN_WINDOW_SECONDS: int = 300
+    NOTIFY_TOPUPS: bool = True
 
 
 settings = Settings()

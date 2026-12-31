@@ -45,8 +45,31 @@ services:
       ALERT_DAYS_LEFT: ${ALERT_DAYS_LEFT:-3}
       ALERT_CHECK_HOUR: ${ALERT_CHECK_HOUR:-9}
       CHARGE_REMIND_DAYS: ${CHARGE_REMIND_DAYS:-3}
+      SYNC_FAIL_ALERT_THRESHOLD: ${SYNC_FAIL_ALERT_THRESHOLD:-2}
+      SYNC_FAIL_ALERT_COOLDOWN_HOURS: ${SYNC_FAIL_ALERT_COOLDOWN_HOURS:-24}
+      LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+      LOGIN_WINDOW_SECONDS: ${LOGIN_WINDOW_SECONDS:-300}
+      NOTIFY_TOPUPS: ${NOTIFY_TOPUPS:-true}
     ports:
       - "${APP_PORT:-8000}:8000"
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-billing}
+      PGDATABASE: ${POSTGRES_DB:-billing}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./backup/loop.sh:/backup-loop.sh:ro
+      - ./backups:/backups
+    entrypoint: ["sh", "/backup-loop.sh"]
 
   bot:
     build:

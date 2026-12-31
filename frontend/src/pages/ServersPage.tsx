@@ -110,6 +110,7 @@ export default function ServersPage() {
               <th>Аккаунт</th>
               <th>Сервер</th>
               <th>Тариф</th>
+              <th className="align-right">Расход 30 дн.</th>
               <th>Списание</th>
               <th>IP</th>
               <th className="align-right">Цена</th>
@@ -120,13 +121,13 @@ export default function ServersPage() {
           <tbody>
             {loading && servers.length === 0 ? (
               <tr>
-                <td colSpan={8} className="empty-cell">
+                <td colSpan={9} className="empty-cell">
                   Загрузка…
                 </td>
               </tr>
             ) : servers.length === 0 ? (
               <tr>
-                <td colSpan={8} className="empty-cell">
+                <td colSpan={9} className="empty-cell">
                   Серверов пока нет
                 </td>
               </tr>
@@ -142,6 +143,13 @@ export default function ServersPage() {
                     {server.note && <div className="cell-sub note-text">{server.note}</div>}
                   </td>
                   <td>{server.plan}</td>
+                  <td className="align-right nowrap">
+                    {server.spend_30d === null || server.spend_30d === undefined ? (
+                      <span className="muted">—</span>
+                    ) : (
+                      fmtMoney(server.spend_30d, server.currency)
+                    )}
+                  </td>
                   <td className="nowrap">
                     {server.next_charge_at ? (
                       <>

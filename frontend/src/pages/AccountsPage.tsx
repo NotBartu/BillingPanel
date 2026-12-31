@@ -386,6 +386,16 @@ function AccountModal({ providers, account, onClose, onSaved }: AccountModalProp
   );
   const [name, setName] = useState(account?.name ?? '');
   const [note, setNote] = useState(account?.note ?? '');
+  const [alertBalance, setAlertBalance] = useState(
+    account?.alert_balance_rub !== null && account?.alert_balance_rub !== undefined
+      ? String(account.alert_balance_rub)
+      : '',
+  );
+  const [alertDays, setAlertDays] = useState(
+    account?.alert_days_left !== null && account?.alert_days_left !== undefined
+      ? String(account.alert_days_left)
+      : '',
+  );
   const [currency, setCurrency] = useState(account?.currency ?? 'RUB');
   const [archived, setArchived] = useState(account?.archived ?? false);
   const [error, setError] = useState<string | null>(null);
@@ -407,10 +417,30 @@ function AccountModal({ providers, account, onClose, onSaved }: AccountModalProp
     setSaving(true);
     try {
       if (account) {
+        let parsedAlertBalance: number | null = null;
+        if (alertBalance.trim() !== '') {
+          parsedAlertBalance = Number(alertBalance);
+          if (!Number.isFinite(parsedAlertBalance) || parsedAlertBalance < 0) {
+            setError('Укажите корректный порог баланса');
+            setSaving(false);
+            return;
+          }
+        }
+        let parsedAlertDays: number | null = null;
+        if (alertDays.trim() !== '') {
+          parsedAlertDays = Number(alertDays);
+          if (!Number.isFinite(parsedAlertDays) || parsedAlertDays < 0) {
+            setError('Укажите корректный порог дней');
+            setSaving(false);
+            return;
+          }
+        }
         const payload: AccountPatch = {
           name: trimmedName,
           note: note.trim(),
           archived,
+          alert_balance_rub: parsedAlertBalance,
+          alert_days_left: parsedAlertDays,
         };
         await patch<Account>(`/accounts/${account.id}`, payload);
       } else {
@@ -480,6 +510,36 @@ function AccountModal({ providers, account, onClose, onSaved }: AccountModalProp
             onChange={(event) => setNote(event.target.value)}
           />
         </div>
+
+        {isEdit && (
+          <>
+            <div className="form-field">
+              <label htmlFor="account-alert-balance">Порог баланса</label>
+              <input
+                id="account-alert-balance"
+                type="number"
+                step="0.01"
+                min="0"
+                value={alertBalance}
+                onChange={(event) => setAlertBalance(event.target.value)}
+                placeholder="по умолчанию (из настроек)"
+              />
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="account-alert-days">Порог дней</label>
+              <input
+                id="account-alert-days"
+                type="number"
+                step="0.1"
+                min="0"
+                value={alertDays}
+                onChange={(event) => setAlertDays(event.target.value)}
+                placeholder="по умолчанию"
+              />
+            </div>
+          </>
+        )}
 
         <div className="form-field">
           <label htmlFor="account-currency">Валюта</label>

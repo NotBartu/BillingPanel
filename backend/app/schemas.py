@@ -75,6 +75,8 @@ class AccountOut(BaseModel):
     last_sync_at: UTCDateTime | None
     last_sync_error: str | None
     forecast: ForecastOut | None = None
+    alert_balance_rub: float | None = None
+    alert_days_left: float | None = None
 
 
 class SyncResultOut(BaseModel):
@@ -100,6 +102,8 @@ class AccountUpdate(BaseModel):
     name: str = Field(default=None, min_length=1)
     note: str | None = None
     archived: bool = Field(default=None)
+    alert_balance_rub: float | None = None
+    alert_days_left: float | None = None
 
 
 class SnapshotOut(BaseModel):
@@ -142,6 +146,7 @@ class ServerOut(BaseModel):
     next_charge_at: UTCDateTime | None
     archived: bool
     created_at: UTCDateTime
+    spend_30d: float | None = None
 
 
 class ServerCreate(BaseModel):

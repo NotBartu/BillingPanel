@@ -15,6 +15,7 @@ from app.models import (
     TransactionKind,
     utcnow,
 )
+from app.services.currency import convert_to_rub
 from app.services.forecast import compute_forecast
 
 logger = logging.getLogger(__name__)
@@ -111,18 +112,23 @@ async def check_account_alerts(session: AsyncSession, account_id: int) -> bool:
         return False
     account, provider_name = row
 
-    if account.currency != "RUB":
-        logger.info("Skipping alert for account %d: currency is not RUB", account_id)
-        return False
-
     forecast = await compute_forecast(session, account_id, window_days=14)
     balance = forecast.balance
     if balance is None:
         return False
 
-    triggered = balance <= settings.ALERT_BALANCE_RUB or (
-        forecast.days_left is not None
-        and forecast.days_left <= settings.ALERT_DAYS_LEFT
+    threshold_rub = (
+        float(account.alert_balance_rub)
+        if account.alert_balance_rub is not None
+        else settings.ALERT_BALANCE_RUB
+    )
+    threshold_days = (
+        float(account.alert_days_left)
+        if account.alert_days_left is not None
+        else settings.ALERT_DAYS_LEFT
+    )
+    triggered = balance <= threshold_rub or (
+        forecast.days_left is not None and forecast.days_left <= threshold_days
     )
     if not triggered:
         return False
@@ -133,16 +139,24 @@ async def check_account_alerts(session: AsyncSession, account_id: int) -> bool:
         if elapsed <= ALERT_COOLDOWN:
             return False
 
-    lines = [f"⚠️ {provider_name} · {account.name}: баланс {balance:.2f} ₽"]
+    currency = account.currency
+    if currency == "RUB":
+        balance_text = f"{balance:.2f} ₽"
+    else:
+        rub_balance = await convert_to_rub(session, Decimal(str(balance)), currency)
+        balance_text = f"{balance:.2f} {currency} (≈ {rub_balance:.2f} ₽)"
+    lines = [f"⚠️ {provider_name} · {account.name}: баланс {balance_text}"]
     if forecast.avg_daily_charge is not None:
         line = f"Расход ≈ {forecast.avg_daily_charge:.2f} ₽/день"
         if forecast.days_left is not None:
             line += f", хватит примерно на {forecast.days_left:.1f} дн."
         lines.append(line)
     if forecast.recommended_topup_30d is not None:
+        topup_currency = currency if currency != "RUB" else "₽"
         lines.append(
-            f"Рекомендуемое пополнение: {forecast.recommended_topup_30d:.2f} ₽"
+            f"Рекомендуемое пополнение: {forecast.recommended_topup_30d:.2f} {topup_currency}"
         )
+    lines.append(f"Порог: {threshold_rub:.0f} ₽ / {threshold_days:.0f} дн.")
 
     sent = await notify(session, "\n".join(lines))
     if sent:
@@ -306,6 +320,7 @@ async def run_monthly_summary_job() -> None:
                 select(
                     Provider.name,
                     Account.name,
+                    Account.currency,
                     topup_expr,
                     charge_expr,
                 )
@@ -313,24 +328,34 @@ async def run_monthly_summary_job() -> None:
                 .join(Provider, Account.provider_id == Provider.id)
                 .where(
                     Account.archived.is_(False),
-                    Account.currency == "RUB",
                     Transaction.happened_at >= month_start,
                     Transaction.happened_at < month_end,
                 )
-                .group_by(Account.id, Provider.name, Account.name)
+                .group_by(Account.id, Account.currency, Provider.name, Account.name)
                 .order_by(Account.id)
             )
         ).all()
 
-    lines: list[str] = []
-    for provider_name, account_name, topups, charges in rows:
-        topups_value = Decimal(topups)
-        charges_value = Decimal(charges)
-        net = topups_value - charges_value
-        lines.append(
-            f"{provider_name} · {account_name}: списано {_format_rub(charges_value)}, "
-            f"пополнено {_format_rub(topups_value)}, итог {_format_signed_rub(net)}"
-        )
+        lines: list[str] = []
+        for provider_name, account_name, currency, topups, charges in rows:
+            topups_value = Decimal(topups)
+            charges_value = Decimal(charges)
+            net = topups_value - charges_value
+            if currency == "RUB":
+                lines.append(
+                    f"{provider_name} · {account_name}: списано {_format_rub(charges_value)}, "
+                    f"пополнено {_format_rub(topups_value)}, итог {_format_signed_rub(net)}"
+                )
+            else:
+                charges_rub = await convert_to_rub(session, charges_value, currency)
+                topups_rub = await convert_to_rub(session, topups_value, currency)
+                net_rub = await convert_to_rub(session, net, currency)
+                lines.append(
+                    f"{provider_name} · {account_name}: "
+                    f"списано {charges_value:.2f} {currency} (≈ {charges_rub:.2f} ₽), "
+                    f"пополнено {topups_value:.2f} {currency} (≈ {topups_rub:.2f} ₽), "
+                    f"итог {net:.2f} {currency} (≈ {net_rub:.2f} ₽)"
+                )
 
     if not lines:
         logger.info("Monthly summary: no transactions, skipping")
