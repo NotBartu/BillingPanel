@@ -166,7 +166,9 @@ class SelectelAdapter:
         project_names = list(dict.fromkeys(project_names))
 
         services: list[ServiceRecord] = []
+        seen_external_ids: set[str] = set()
         flavor_cache: dict[str, str | None] = {}
+        last_error: str | None = None
         for project_name in project_names:
             project_response = await self._post_keystone(
                 {
@@ -186,75 +188,79 @@ class SelectelAdapter:
             project_token, project_body = _parse_keystone_token_and_body(
                 project_response
             )
-            nova_url = _extract_nova_url(project_body)
-            if not nova_url:
-                continue
-
-            servers_response = await self._iam_get(
-                f"{nova_url}/servers/detail", project_token
-            )
-            if 400 <= servers_response.status_code < 500:
-                continue
-            if servers_response.status_code >= 400:
-                raise ProviderError(
-                    "Selectel: API request failed "
-                    f"(HTTP {servers_response.status_code})"
-                )
-            try:
-                servers_payload = servers_response.json()
-            except ValueError as exc:
-                raise ProviderError("Selectel: invalid servers response") from exc
-            raw_servers = (
-                servers_payload.get("servers")
-                if isinstance(servers_payload, dict)
-                else None
-            )
-            if not isinstance(raw_servers, list):
-                continue
-            for server in raw_servers:
-                if not isinstance(server, dict):
-                    continue
-                server_id = server.get("id")
-                if not server_id:
-                    continue
-                server_id_str = str(server_id)
-                name = str(server.get("name") or server_id_str)
-                ip = _extract_server_ips(server.get("addresses"))
-                plan = "Cloud server"
-                flavor = server.get("flavor")
-                flavor_id = flavor.get("id") if isinstance(flavor, dict) else None
-                if flavor_id:
-                    cache_key = str(flavor_id)
-                    if cache_key in flavor_cache:
-                        flavor_name = flavor_cache[cache_key]
-                    else:
-                        flavor_name = await self._fetch_flavor_name(
-                            nova_url, project_token, cache_key
-                        )
-                        flavor_cache[cache_key] = flavor_name
-                    if flavor_name:
-                        plan = flavor_name
-                services.append(
-                    ServiceRecord(
-                        external_id=(f"selectel:{project_name}:{server_id_str}"),
-                        name=name,
-                        plan=plan,
-                        ip=ip,
-                        note=None,
+            nova_bases = _extract_nova_urls(project_body)
+            for region, nova_url in nova_bases:
+                try:
+                    servers_response = await self._iam_get(
+                        f"{nova_url}/servers/detail", project_token
                     )
+                except ProviderError as exc:
+                    last_error = str(exc)
+                    continue
+                if servers_response.status_code != 200:
+                    last_error = f"HTTP {servers_response.status_code}"
+                    continue
+                try:
+                    servers_payload = servers_response.json()
+                except ValueError:
+                    last_error = "invalid servers response"
+                    continue
+                raw_servers = (
+                    servers_payload.get("servers")
+                    if isinstance(servers_payload, dict)
+                    else None
                 )
+                if not isinstance(raw_servers, list):
+                    continue
+                for server in raw_servers:
+                    if not isinstance(server, dict):
+                        continue
+                    server_id = server.get("id")
+                    if not server_id:
+                        continue
+                    server_id_str = str(server_id)
+                    name = str(server.get("name") or server_id_str)
+                    ip = _extract_server_ips(server.get("addresses"))
+                    plan = "Cloud server"
+                    flavor = server.get("flavor")
+                    flavor_id = flavor.get("id") if isinstance(flavor, dict) else None
+                    if flavor_id:
+                        cache_key = str(flavor_id)
+                        if cache_key in flavor_cache:
+                            flavor_name = flavor_cache[cache_key]
+                        else:
+                            flavor_name = await self._fetch_flavor_name(
+                                nova_url, project_token, cache_key
+                            )
+                            flavor_cache[cache_key] = flavor_name
+                        if flavor_name:
+                            plan = flavor_name
+                    external_id = f"selectel:{region}:{server_id_str}"
+                    if external_id in seen_external_ids:
+                        continue
+                    seen_external_ids.add(external_id)
+                    services.append(
+                        ServiceRecord(
+                            external_id=external_id,
+                            name=name,
+                            plan=plan,
+                            ip=ip,
+                            note=None,
+                        )
+                    )
+        if not services and last_error is not None:
+            raise ProviderError(f"Selectel: could not list servers ({last_error})")
         return services
 
     async def _fetch_flavor_name(
         self, nova_url: str, token: str, flavor_id: str
     ) -> str | None:
-        response = await self._iam_get(f"{nova_url}/flavors/{flavor_id}", token)
-        if 400 <= response.status_code < 500:
+        try:
+            response = await self._iam_get(f"{nova_url}/flavors/{flavor_id}", token)
+        except ProviderError:
             return None
-        if response.status_code >= 400:
-            raise ProviderError(
-                f"Selectel: API request failed (HTTP {response.status_code})"
-            )
+        if response.status_code != 200:
+            return None
         try:
             payload = response.json()
         except ValueError:
@@ -352,20 +358,41 @@ def _parse_keystone_token(response: httpx.Response) -> str:
     return token
 
 
-def _extract_nova_url(body: dict[str, Any]) -> str | None:
+def _extract_nova_urls(body: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return (region, base_url) pairs for every compute endpoint in the
+    Keystone catalog. Public endpoints (no ``admin-`` host) go first: the
+    ``admin-*.cloud.api.servercore.com`` hosts do not resolve publicly.
+    """
     token_obj = body.get("token")
     catalog = token_obj.get("catalog") if isinstance(token_obj, dict) else None
     if not isinstance(catalog, list):
-        return None
+        return []
+    public: list[tuple[str, str]] = []
+    admin: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     for entry in catalog:
         if not isinstance(entry, dict) or entry.get("type") != "compute":
             continue
         endpoints = entry.get("endpoints")
-        if isinstance(endpoints, list) and endpoints and isinstance(endpoints[0], dict):
-            url = endpoints[0].get("url")
-            if isinstance(url, str) and url:
-                return url.rstrip("/")
-    return None
+        if not isinstance(endpoints, list):
+            continue
+        for endpoint in endpoints:
+            if not isinstance(endpoint, dict):
+                continue
+            url = endpoint.get("url")
+            region = endpoint.get("region")
+            if not isinstance(url, str) or not url or not isinstance(region, str):
+                continue
+            base = url.rstrip("/")
+            pair = (region, base)
+            if pair in seen:
+                continue
+            seen.add(pair)
+            if "/admin-" in base:
+                admin.append(pair)
+            else:
+                public.append(pair)
+    return public + admin
 
 
 def _extract_server_ips(addresses: Any) -> str | None:
